@@ -1,6 +1,6 @@
 # Workplace Global Search
 
-Workplace Global Search is a Python backend that searches 23 Workplace Operations collections through two HTTP endpoints. It supports exact identifiers, keyword and semantic search, filters, counts, and linked records.
+Workplace Global Search is a Python backend with two HTTP endpoints for exact identifiers, hybrid keyword and semantic search, filters, counts, and linked records. It includes a synthetic Workplace Operations demo and a separate adapter for the public Recipe Box catalog.
 
 ## Install the package
 
@@ -34,8 +34,13 @@ The API loads `.env` from the working directory. Process environment variables o
 | `SEARCH_DATA_DIR` | `data` | Runtime directory. Relative paths resolve from the working directory. |
 | `RECIPE_BOX_URL` | Empty | Optional running public Recipe Box origin. An empty value selects the Workplace demo. |
 | `SEARCH_ENABLE_GROQ` | `false` | Enables optional answers via Groq. |
-| `GROQ_API_KEY` | Empty | Server-side secret required when Groq is enabled. |
-| `GROQ_MODEL` | `openai/gpt-oss-20b` | Model used for optional answers. |
+| `GROQ_API_KEY` | Empty | Server-side key for Groq answers or Groq query planning. |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` | Groq model for answers and query planning. |
+| `RECIPE_EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Recipe Box embedding model. See model setup below for BGE Small and MiniLM L12. |
+| `RECIPE_QUERY_PROVIDER` | `off` | Recipe Box query planner. Use `gemini`, `ollama`, `groq`, or `off`. |
+| `GEMINI_API_KEY` | Empty | Server-side key for Gemini query planning. `GOOGLE_API_KEY` is also accepted. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model for Recipe Box query planning. |
+| `RECIPE_OLLAMA_MODEL` | `qwen3.5:4b` | Installed Ollama model for local query planning. |
 
 ### How search works
 
@@ -45,20 +50,16 @@ The API loads `.env` from the working directory. Process environment variables o
 4. `POST /api/input` completes the search and creates a short-lived receipt. `GET /api/output` returns the result from the same running service. Restarting the service clears outstanding receipts.
 
 ```text
-api.py                  HTTP endpoints and startup
-rag/
-  config.py             Environment settings
-  demo.py               Synthetic SQLite data and demo scope
-  generate.py           Optional Groq answers
-  guardrails.py         Excerpt redaction and citation validation
-  query.py              Query intent and filters
-  schema_registry.py    Collection fields, relationships, and routes
-  search.py             Ingestion, indexing, synchronization, and retrieval
-tests/                  Search and API contract tests
-rag/static/             Packaged test page and its assets
-data/                   Local runtime files, generated on startup
-evals.py                Retrieval evaluations with synthetic records
-.env.example            Configuration template
+api.py                              HTTP endpoints and service startup
+rag/                                Retrieval, ranking, guardrails, and conversation memory
+rag/static/                         Packaged browser test page
+integrations/recipe_box_searchbar.py Native Recipe Box search-bar launcher
+evals.py                            Workplace retrieval evaluations
+eval_recipe_search.py               Recipe Box ranking and exact-filter evaluations
+tests/                              Automated tests
+requirements.txt                    Runtime dependency pins
+.env.example                        Local configuration template
+data/                               Local catalogs, indexes, and model files (ignored by Git)
 ```
 
 ## Run in Docker
@@ -115,9 +116,9 @@ async function workplaceSearch(query, collection) {
     body: JSON.stringify(payload),
   });
   if (!input.ok) throw new Error((await input.json()).error || 'Search failed');
-  const { requestId } = await input.json();
+  const { output: outputUrl } = await input.json();
 
-  const output = await fetch(`/api/output?id=${encodeURIComponent(requestId)}`, {
+  const output = await fetch(outputUrl, {
     credentials: 'same-origin',
   });
   if (!output.ok) throw new Error((await output.json()).error || 'Search output unavailable');
@@ -139,7 +140,7 @@ The supplied `api.py` starts and seeds the local demo. A live workspace needs it
 
 Run retrieval evaluations with `.\.venv\Scripts\python.exe evals.py`. They use real MiniLM and Chroma with a separate synthetic index. Run the guardrail and search tests with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. The guardrail tests simulate provider output and require no API key.
 
-## Recipe Box integration test
+## Recipe Box integration
 
 Keep the Recipe Box checkout in `recipe-box/` and run its app separately. That checkout, imported records and photos, `.env`, and local indexes are excluded from the package and Docker build. Start another search instance from this project and point it at the running Recipe Box origin.
 
@@ -149,11 +150,17 @@ Keep the Recipe Box checkout in `recipe-box/` and run its app separately. That c
 
 Open `http://127.0.0.1:8776/` to search recipe titles and ingredients through the same two search endpoints. The adapter reads the anonymous catalog and recipe details on startup and every five minutes. It does not use cookies or access signed-in recipe collections. SQLite and Chroma files for this origin live separately under `data/recipe-box-*/`. If a refresh fails, the adapter retains the most recent complete catalog when available.
 
-To use the search backend from the native Recipe Box search bar, start Recipe Box with `integrations/recipe_box_searchbar.py` using a Python environment with the cloned application's dependencies. Pass `--database` with the path to its local SQLite database. Start the search adapter on port `8776` as shown above, then open `http://127.0.0.1:8791/`. The launcher hooks the existing search function at runtime. It retains literal matches, adds publicly visible semantic matches that pass Recipe Box's tag and favorites filters, and uses native literal search for signed-in users or when the search service is unavailable.
+To connect the native Recipe Box search bar, install `recipe-box/requirements.txt` into Recipe Box's Python environment and run the launcher from this checkout. For the existing demo import, use the following command with that environment's Python.
 
-Recipe Box applies known ingredient and saved-tag filters before ranking. For example, “which recipe has cow meat?” looks for beef in the ingredient list, while “sweet options” uses saved dessert tags. Set `RECIPE_QUERY_PROVIDER=ollama` in `.env` to rewrite other natural-language questions with a local model at `127.0.0.1:11434`. Set `RECIPE_OLLAMA_MODEL` to an installed Ollama model (the default is `qwen3.5:4b`). Set `RECIPE_QUERY_PROVIDER=groq` to use the configured Groq API key and model, or `off` to use local rules and hybrid search. Provider failures fall back to local search.
+```powershell
+python integrations/recipe_box_searchbar.py --database data/recipe-box-import/recipes.sqlite3 --uploads data/recipe-box-import/uploads
+```
 
-Set `RECIPE_QUERY_PROVIDER=gemini` and add a Google AI Studio key as `GEMINI_API_KEY` in `.env` to enable Gemini query planning. `GEMINI_MODEL` defaults to `gemini-3.5-flash-lite`. Restart the search adapter after updating `.env`. Gemini receives the redacted search text for query planning. Search continues locally if the key is missing or the request fails.
+Open `http://127.0.0.1:8791/` after both services are running. The launcher merges native literal and eligible hybrid matches for public queries, reapplies tag and favorites filters, and uses native literal search for signed-in users or when the adapter is unavailable. The imported SQLite database and photos are local copies. Keep the original `recipe-box/Db/` as the import source.
+
+Known ingredient and saved-tag filters run directly against indexed records. “Which recipe has cow meat?” checks for beef, “sweet options” checks saved dessert tags, and “recipes made with milk products” filters for dairy and highlights the matching ingredient on each result card. These queries skip the LLM.
+
+The demo uses Gemini 3.5 Flash-Lite for ambiguous queries. Set `RECIPE_QUERY_PROVIDER=gemini`, add a Google AI Studio key as `GEMINI_API_KEY` in `.env`, and restart the search adapter. Gemini receives redacted search text and returns a validated query rewrite or filter. The `groq` and `ollama` settings select their respective planners. With the provider off, a missing key, or a provider failure, search continues using local rules and hybrid retrieval. Groq-generated answers are a separate, optional API feature.
 
 `RECIPE_EMBEDDING_MODEL` defaults to `all-MiniLM-L6-v2`. To use another model, download `tokenizer.json` and `onnx/model.onnx` from the pinned [BGE Small revision](https://huggingface.co/BAAI/bge-small-en-v1.5/tree/01d3c3cd65ac9dc6bd0d702ed913366e7931097b) or [MiniLM L12 revision](https://huggingface.co/sentence-transformers/all-MiniLM-L12-v2/tree/93667e6491160302d2b5b0f81f159c7d1190ff49). Place both files directly under `data/models/bge-small-en-v1.5/` or `data/models/all-MiniLM-L12-v2/`, select that model name in `.env`, and restart the adapter. Each model builds a separate index.
 
@@ -161,6 +168,4 @@ With all three models installed, run `python eval_recipe_search.py <path-to-cata
 
 For a public follow-up, search for an ingredient, then search for “How many of those?” or “Which of those contain lemon?” on the same search bar. The launcher limits follow-ups to recipes from the immediately preceding results page that still pass the current access and filter rules. The **+** at the end of the search bar starts a new conversation and clears the current query. This uses local conversation memory and works without Groq.
 
-The local import uses a copy of the supplied `recipe-box/Db/recipes.db` and its matching photos under `data/recipe-box-import/`. Pass `--database data/recipe-box-import/recipes.sqlite3 --uploads data/recipe-box-import/uploads` to use that copy with the native search launcher. Keep the original `Db/` folder as the import source.
-
-The recipe search worker converts public titles, ingredients, servings, tags, origin, and instructions into Chroma documents and embeddings every five minutes. The Chroma collection lives in `data/recipe-box-*/search-v2.chroma/`. Each vector includes its recipe ID and chunk number. SQLite remains the source for recipe records and photo links.
+The Recipe Box worker checks the paginated public catalog and fetches each recipe's details. After a complete fetch it updates the snapshot, embeds new or changed chunks, and removes deleted recipes from search. Searchable fields include titles, ingredients, servings, tags, origin, and instructions. Records are split into non-overlapping chunks of up to 240 tokens. The demo's local BGE Small model produces 384-dimensional embeddings. SQLite FTS5 supplies keyword search, ChromaDB uses an HNSW cosine index for semantic search, and reciprocal rank fusion combines the rankings. The BGE index lives in `data/recipe-box-*/search-bge-small.sqlite3` and `data/recipe-box-*/search-bge-small.chroma/`.

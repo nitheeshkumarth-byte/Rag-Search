@@ -1,6 +1,11 @@
-# Runtime pins shared by the source install, package, and container.
+# Runtime dependencies for Python 3.11+.
+# The wheel and container use these same pins.
+
+# Persistent vector search and local ONNX embeddings.
 chromadb==1.5.9
 numpy==2.4.6
 onnxruntime==1.32.0
-python-dotenv==1.2.4
 tokenizers==0.23.3
+
+# Load local configuration. Gemini and Groq use the Python standard library.
+python-dotenv==1.2.4

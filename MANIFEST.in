@@ -2,4 +2,5 @@ include .env.example
 include Dockerfile
 include .dockerignore
 include evals.py
+include eval_recipe_search.py
 include integrations/recipe_box_searchbar.py
