@@ -6,6 +6,8 @@ import sqlite3
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from .query import normalize
+from .recipe_plan import COUNT, RecipePlanner
 from .schema_registry import RECIPE_FIELDS
 from .search import Scope, WorkplaceSearch
 
@@ -20,7 +22,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class RecipeBoxSearch(WorkplaceSearch):
-    def __init__(self, origin, source, index, *, embedder, vector_client=None):
+    def __init__(self, origin, source, index, *, embedder, vector_client=None, planner=None):
         parsed = urlsplit(origin)
         if (not parsed.hostname or parsed.username is not None or parsed.path not in ("", "/")
                 or parsed.query or parsed.fragment or (parsed.scheme != "https" and
@@ -28,6 +30,7 @@ class RecipeBoxSearch(WorkplaceSearch):
             raise ValueError("Use an HTTPS Recipe Box origin or a local loopback HTTP origin.")
         self.origin = origin.rstrip("/")
         self.opener = build_opener(NoRedirect())
+        self.planner = planner or RecipePlanner()
         if source.resolve() == index.resolve():
             raise ValueError("Recipe Box needs separate source and search databases.")
         super().__init__(source, index, workplace_field="workspace", workplace_id=self.origin,
@@ -88,7 +91,19 @@ class RecipeBoxSearch(WorkplaceSearch):
         return super().refresh()
 
     def search(self, query, scope, **options):
-        result = super().search(query, scope, **options)
+        plan = self.planner.plan(query) if options.get("mode", "auto") == "auto" else None
+        if plan and plan.notice:
+            result = super().search("Count recipes", scope, document_filter=plan.accepts, **options)
+            if not COUNT.match(normalize(query)):
+                result["intent"] = "filtered_search"
+            result["recipe_filter"] = plan.notice
+            if plan.category:
+                result["recipe_category"] = plan.category
+        else:
+            result = super().search(plan.search if plan else query, scope, **options)
+        if plan and plan.search != query:
+            result["interpreted_query"] = plan.search
+        result["query"] = query
         for row in result["results"]:
             if row["type"] == "record":
                 row["url"] = f"{self.origin}/recipe/{row['id']}"

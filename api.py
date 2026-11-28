@@ -19,7 +19,9 @@ from rag.conversation import ConversationBusy, ConversationStore, ConversationUn
 from rag.demo import DEMO_ROLES, seed_global_demo
 from rag.generate import generate_answer
 from rag.guardrails import NO_EVIDENCE, ground_answer, prepare_excerpts
+from rag.minilm_l12 import BGESmall, MiniLML12
 from rag.recipe_box import RECIPE_ROLES, RecipeBoxSearch
+from rag.recipe_plan import RecipePlanner
 from rag.schema_registry import COLLECTIONS
 from rag.search import MiniLM, WorkplaceSearch
 
@@ -310,7 +312,16 @@ def main():
         folder = settings.data_directory / ("recipe-box-" + sha256(recipe_box_url.encode()).hexdigest()[:12])
         folder.mkdir(exist_ok=True)
         try:
-            search = RecipeBoxSearch(recipe_box_url, folder / "catalog.sqlite3", folder / "search-v2.sqlite3", embedder=embedder)
+            index_name = "search-v2.sqlite3"
+            if settings.recipe_embedding_model == "all-MiniLM-L12-v2":
+                embedder = MiniLML12(settings.data_directory / "models")
+                index_name = "search-l12.sqlite3"
+            elif settings.recipe_embedding_model == "bge-small-en-v1.5":
+                embedder = BGESmall(settings.data_directory / "models")
+                index_name = "search-bge-small.sqlite3"
+            search = RecipeBoxSearch(recipe_box_url, folder / "catalog.sqlite3", folder / index_name,
+                                     embedder=embedder, planner=RecipePlanner(provider=settings.recipe_query_provider,
+                                                                              ollama_model=settings.recipe_ollama_model))
         except ValueError as error:
             parser.error(str(error))
     else:

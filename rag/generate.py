@@ -18,7 +18,10 @@ SYSTEM_PROMPT = (
 
 
 def generate_answer(query, excerpts):
+    return complete_groq(SYSTEM_PROMPT, {"query": redact(query), "excerpts": excerpts})
 
+
+def complete_groq(system_prompt, payload, *, timeout=8, max_tokens=1024):
     key = os.environ.get("GROQ_API_KEY", "").strip()
     if not key:
         raise ValueError("Set GROQ_API_KEY to enable Groq answers")
@@ -31,22 +34,19 @@ def generate_answer(query, excerpts):
             "messages": [
                 {
                     "role": "system",
-                    "content": SYSTEM_PROMPT,
+                    "content": system_prompt,
                 },
                 {
                     "role": "user",
-                    "content": json.dumps({
-                        "query": redact(query),
-                        "excerpts": excerpts,
-                    }),
+                    "content": json.dumps(payload),
                 },
             ],
-            "max_completion_tokens": 1024,
+            "max_completion_tokens": max_tokens,
         }).encode("utf-8"),
         method="POST",
     )
     try:
-        with urlopen(request, timeout=8) as response:
+        with urlopen(request, timeout=timeout) as response:
             result = json.load(response)
         answer = result["choices"][0]["message"]["content"]
     except HTTPError as error:

@@ -18,6 +18,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(ROOT))
 
 from rag.conversation import ConversationBusy, ConversationStore, ConversationUnavailable, Turn, resolve_followup
+from rag.recipe_plan import dairy_match
 
 
 def ranked_ids(origin, query, candidates=None):
@@ -26,18 +27,33 @@ def ranked_ids(origin, query, candidates=None):
         payload["filters"] = {"record_ids": list(candidates)}
     request = Request(f"{origin}/api/input", data=json.dumps(payload).encode(),
                       headers={"Content-Type": "application/json"}, method="POST")
-    with urlopen(request, timeout=4) as response:
+    with urlopen(request, timeout=28) as response:
         receipt = json.load(response)
     query_string = urlencode({"id": receipt["requestId"]})
     with urlopen(f"{origin}/api/output?{query_string}", timeout=4) as response:
         output = json.load(response)
-    return [row["id"] for row in output["results"] if row.get("collection") == "recipes"
-            and type(row.get("id")) is int]
+    return ([row["id"] for row in output["results"] if row.get("collection") == "recipes"
+             and type(row.get("id")) is int], output.get("recipe_filter"), output.get("recipe_category"))
 
 
 def wire_search(recipe_box, origin):
     store = ConversationStore()
     recipe_box.app.config["RECIPE_CONVERSATION_SEARCH"] = True
+    native_preview = recipe_box.recipe_match_preview
+
+    def match_preview(recipe, query):
+        if recipe_box.g.get("recipe_search_category") != "dairy":
+            return native_preview(recipe, query)
+        for line in recipe.ingredient_lines:
+            ingredient = " ".join(line.name.split())
+            if match := dairy_match(ingredient):
+                start = max(0, match.start() - 45)
+                end = min(len(ingredient), match.end() + 70)
+                return {"field": "Ingredient", "before": ("…" if start else "") + ingredient[start:match.start()],
+                        "match": match.group(), "after": ingredient[match.end():end] + ("…" if end < len(ingredient) else "")}
+        return None
+
+    recipe_box.recipe_match_preview = match_preview
 
     @recipe_box.app.before_request
     def reset_search_conversation():
@@ -83,19 +99,27 @@ def wire_search(recipe_box, origin):
                     literal_ids = [row.id for row in literal.with_entities(recipe_box.Recipe.id)
                                    .order_by(recipe_box.Recipe.id.desc())]
                     try:
-                        ranked = ranked_ids(origin, effective, candidates)
+                        ranked, recipe_filter, recipe_category = ranked_ids(origin, effective, candidates)
                     except (URLError, TimeoutError, ValueError, KeyError, TypeError):
-                        ranked = []
+                        ranked, recipe_filter, recipe_category = [], None, None
+                    if recipe_filter:
+                        literal_ids = []
+                        recipe_box.g.recipe_search_category = recipe_category
                     eligible = {row.id for row in filtered.with_entities(recipe_box.Recipe.id)
                                 .filter(recipe_box.Recipe.id.in_(ranked))}
                     if candidates is not None:
                         eligible.intersection_update(candidates)
                     ids = list(dict.fromkeys(literal_ids + [recipe_id for recipe_id in ranked if recipe_id in eligible]))
+                    if candidates is None and not recipe_filter:
+                        recipe_box.g.semantic_recipe_ids = eligible - set(literal_ids)
                     result = paginate(ids, filtered, page)
                     history.append(Turn.from_result(effective, [{"type": "record", "collection": "recipes", "id": row.id}
                                                                for row in result.items]))
-                    if candidates is not None:
-                        recipe_box.g.recipe_search_notice = "Searching within the previous recipe results."
+                    if recipe_filter or candidates is not None:
+                        notices = [recipe_filter] if recipe_filter else []
+                        if candidates is not None:
+                            notices.append("Searching within the previous recipe results.")
+                        recipe_box.g.recipe_search_notice = " ".join(notices)
                     return result
             except ConversationUnavailable:
                 conversation_id = None

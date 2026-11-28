@@ -332,7 +332,8 @@ class WorkplaceSearch:
             WHERE a.text = r.text
         """))
         if eligible:
-            results = self.vectors.query(ids=list(eligible), query_embeddings=self.embed([query]),
+            embed_query = getattr(self.embed, "for_query", self.embed)
+            results = self.vectors.query(ids=list(eligible), query_embeddings=embed_query([query]),
                                          n_results=min(len(eligible), size * 4), include=["distances"])
             best = dict.fromkeys(eligible[vector_id] for vector_id, distance in
                                  zip(results["ids"][0], results["distances"][0])
@@ -347,7 +348,8 @@ class WorkplaceSearch:
         snapshot = [(key, record.text, record.attrs, record.links) for key, record in sorted(records.items())]
         return sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
 
-    def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None):
+    def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None,
+               document_filter=None):
         if not isinstance(scope, Scope):
             raise PermissionError("Search requires a server-resolved scope")
         if not 1 <= len(query.strip()) <= 300 or not 1 <= limit <= 20 or mode not in {"auto", "suggest"}:
@@ -361,6 +363,8 @@ class WorkplaceSearch:
         if candidate_keys is not None:
             keys = set(candidate_keys)
             authorized = {key: record for key, record in authorized.items() if key in keys}
+        if document_filter is not None:
+            authorized = {key: record for key, record in authorized.items() if document_filter(record)}
         documents = {key: r for key, r in authorized.items() if (selected is None or r.collection in selected)
                      and (record_date is None or r.attrs["date"] == record_date)}
         response = {"query": query, "intent": plan.intent, "total": None, "results": []}
