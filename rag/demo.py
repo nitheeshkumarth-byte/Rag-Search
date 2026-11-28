@@ -5,18 +5,18 @@ from datetime import date, timedelta
 import json
 import sqlite3
 
-from .schema_registry import COLLECTIONS
+from .schema_registry import COLLECTIONS, WORKPLACE_COLLECTIONS
 from .search import Scope
 
 
-DEMO_SCOPE = Scope(frozenset(COLLECTIONS) - {"auditLogs", "customRoles"}, lambda _collection, row: row.get("restricted") is not True)
+DEMO_SCOPE = Scope(WORKPLACE_COLLECTIONS - {"auditLogs", "customRoles"}, lambda _collection, row: row.get("restricted") is not True)
 DEMO_ROLES = {
     "operator": ("Demo operator", DEMO_SCOPE),
     "reception": ("Reception", Scope(frozenset({"visitors", "rooms", "couriers"}), DEMO_SCOPE.permits_record)),
     "maintenance": ("Maintenance", Scope(frozenset({"serviceTickets", "materials", "permits"}), DEMO_SCOPE.permits_record)),
     "security": ("Security", Scope(frozenset({"visitors", "gatePasses", "routes", "facilityPoints", "zoneTimings",
                                               "incidents", "patrolAlerts", "sosAlerts", "shiftHandovers"}), DEMO_SCOPE.permits_record)),
-    "site-admin": ("Site admin", Scope(frozenset(COLLECTIONS), lambda _collection, _row: True)),
+    "site-admin": ("Site admin", Scope(WORKPLACE_COLLECTIONS, lambda _collection, _row: True)),
 }
 
 

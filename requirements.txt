@@ -1,3 +1,5 @@
+# Runtime pins shared by the source install, package, and container.
 chromadb==1.5.9
+onnxruntime==1.32.0
 python-dotenv==1.2.4
 tokenizers==0.23.3

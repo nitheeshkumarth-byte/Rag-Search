@@ -43,9 +43,13 @@ COLLECTIONS = {
     "auditLogs": Collection("Audit logs", ("audit log", "audit activity"), ("action", "module", "severity"), ("timestamp",)),
 }
 
+WORKPLACE_COLLECTIONS = frozenset(COLLECTIONS)
+RECIPE_FIELDS = ("title", "ingredients", "servings", "tags", "origin", "instructions")
+COLLECTIONS["recipes"] = Collection("Recipes", ("recipe",), RECIPE_FIELDS)
+
 IDENTIFIERS = frozenset({"vehicleNo", "awbNumber", "vendorCode", "rgpNumber", "workOrder", "challanNo", "ewayBillNo", "grnNumber", "invoiceNo", "po"})
 
-STATUS_FIELDS = {key: "status" for key in COLLECTIONS if key not in {
+STATUS_FIELDS = {key: "status" for key in WORKPLACE_COLLECTIONS if key not in {
     "contractorCompanies", "facilityPoints", "zoneTimings", "shiftHandovers", "customRoles", "notifications",
 }}
 STATUS_FIELDS["shiftHandovers"] = "supervisorStatus"

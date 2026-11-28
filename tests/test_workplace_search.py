@@ -11,9 +11,11 @@ from unittest.mock import Mock, patch
 import chromadb
 
 from api import Handler, OUTPUT_TTL, SearchServer
+from rag.conversation import ConversationStore, Turn, resolve_followup
 from rag.demo import DEMO_ROLES, DEMO_SCOPE, seed_global_demo
 from rag.guardrails import ground_answer, prepare_excerpts
-from rag.schema_registry import COLLECTIONS, STATUS_FIELDS
+from rag.recipe_box import RECIPE_ROLES, RecipeBoxSearch
+from rag.schema_registry import COLLECTIONS, STATUS_FIELDS, WORKPLACE_COLLECTIONS
 from rag.search import Scope, WorkplaceSearch
 
 
@@ -77,12 +79,35 @@ class WorkplaceSearchTest(unittest.TestCase):
     def test_demo_populates_every_search_field(self):
         with closing(sqlite3.connect(self.source)) as db:
             collections = json.loads(db.execute("SELECT data FROM state WHERE id = 1").fetchone()[0])["collections"]
-        for key, spec in COLLECTIONS.items():
+        for key in WORKPLACE_COLLECTIONS:
+            spec = COLLECTIONS[key]
             record_fields = {field for row in collections[key] for field, value in row.items() if value is not None and value != ""}
             expected = {"id", *spec.fields, *spec.dates}
             if key in STATUS_FIELDS:
                 expected.add(STATUS_FIELDS[key])
             self.assertLessEqual(expected, record_fields, key)
+
+    def test_recipe_refresh_indexes_complete_snapshots(self):
+        source = self.source.with_name("recipes.sqlite")
+        search = RecipeBoxSearch("http://127.0.0.1:8791", source, self.index.with_name("recipe-search.sqlite"),
+                                 embedder=self.embed, vector_client=chromadb.EphemeralClient())
+        scope = RECIPE_ROLES["operator"][1]
+        catalog = {"page": 1, "pages": 1, "total": 1, "recipes": [{"id": 7}]}
+        detail = {"id": 7, "title": "Chocolate cookies", "ingredients": [{"name": "dark chocolate"}],
+                  "instructions": "Bake on a lined tray.", "tags": []}
+        with patch.object(search, "read_json", side_effect=[catalog, detail]):
+            search.refresh()
+        result = search.search("dark chocolate", scope)["results"][0]
+        self.assertEqual(result["url"], "http://127.0.0.1:8791/recipe/7")
+        stored = search.vectors.get(include=["documents", "metadatas"])
+        self.assertIn("Bake on a lined tray.", stored["documents"][0])
+        self.assertEqual(stored["metadatas"][0]["recipe_id"], 7)
+        with patch.object(search, "read_json", side_effect=[catalog, OSError("Feed unavailable")]):
+            search.refresh()
+        self.assertEqual(search.search("Count recipes", scope)["total"], 1)
+        with patch.object(search, "read_json", return_value={"page": 1, "pages": 0, "total": 0, "recipes": []}):
+            search.refresh()
+        self.assertEqual(search.search("Count recipes", scope)["total"], 0)
 
     def test_authorized_counts_ignore_result_limit(self):
         result = self.result("Count gate passes by status", limit=1)
@@ -212,7 +237,7 @@ class WorkplaceSearchTest(unittest.TestCase):
             self.assertEqual(answer["sources"], [])
         self.assertEqual(ground_answer("Unstructured output", excerpts)["answerStatus"], "insufficient_evidence")
 
-    def test_input_and_output_contract(self):
+    def handler(self):
         server = object.__new__(SearchServer)
         server.outputs = {}
         server.outputs_lock = Lock()
@@ -220,9 +245,14 @@ class WorkplaceSearchTest(unittest.TestCase):
         server.ready.set()
         server.search = self.search
         server.groq_enabled = False
+        server.roles = DEMO_ROLES
         handler = object.__new__(Handler)
         handler.server = server
         handler.send_json = Mock()
+        return handler
+
+    def test_input_and_output_contract(self):
+        handler = self.handler()
         with patch("api.monotonic", return_value=100):
             handler.post_input("Count gate passes", {"limit": 1, "answer": True})
             status, accepted = handler.send_json.call_args.args
@@ -239,11 +269,61 @@ class WorkplaceSearchTest(unittest.TestCase):
             self.assertEqual(result["total"], 3)
             self.assertEqual(result["answer"], "3 matching records.")
             self.assertEqual(len(result["results"]), 1)
+            self.assertNotIn("conversation_id", result)
         with patch("api.monotonic", return_value=100 + OUTPUT_TTL):
             handler.get_output(f"id={request_id}")
             self.assertEqual(handler.send_json.call_args.args[0], 404)
         handler.get_output("")
         self.assertEqual(handler.send_json.call_args.args[0], 400)
+
+    def test_conversation_request_scope_and_expiry(self):
+        handler = self.handler()
+        now = [0]
+        handler.server.conversations = ConversationStore(clock=lambda: now[0])
+        handler.session_id = Mock(return_value=None)
+        handler.post_input("Pending gate passes", {"conversation_id": None, "limit": 1, "role": "security"})
+        status, receipt = handler.send_json.call_args.args
+        self.assertEqual(status, 201)
+        output_query = receipt["output"].split("?", 1)[1]
+        handler.get_output(output_query)
+        self.assertEqual(handler.send_json.call_args.args[0], 404)
+        handler.session_id.return_value = handler.new_session
+        handler.get_output(f"id={receipt['requestId']}")
+        self.assertEqual(handler.send_json.call_args.args[0], 404)
+        handler.get_output(output_query)
+        conversation_id = handler.send_json.call_args.args[1]["conversation_id"]
+        for owner, role in (("different", "security"), (handler.new_session, "reception")):
+            handler.session_id.return_value = owner
+            handler.post_input("How many of those?", {"conversation_id": conversation_id, "role": role})
+            self.assertEqual(handler.send_json.call_args.args[0], 404)
+        handler.session_id.return_value = handler.new_session
+        handler.post_input("How many of those?", {"conversation_id": conversation_id, "role": "security", "answer": True})
+        status, followup = handler.send_json.call_args.args
+        self.assertEqual(status, 201)
+        handler.get_output(followup["output"].split("?", 1)[1])
+        self.assertEqual(handler.send_json.call_args.args[1]["total"], 1)
+        self.assertEqual(handler.send_json.call_args.args[1]["result_scope"], "previous_results")
+        self.update_state(lambda state: state["collections"]["gatePasses"][0].update(restricted=True))
+        handler.get_output(output_query)
+        self.assertEqual(handler.send_json.call_args.args[0], 404)
+        handler.post_input("How many of those?", {"conversation_id": conversation_id, "role": "security"})
+        followup_query = handler.send_json.call_args.args[1]["output"].split("?", 1)[1]
+        handler.get_output(followup_query)
+        self.assertEqual(handler.send_json.call_args.args[1]["total"], 0)
+        now[0] = 901
+        handler.post_input("How many of those?", {"conversation_id": conversation_id, "role": "security"})
+        self.assertEqual(handler.send_json.call_args.args[1]["code"], "conversation_unavailable")
+
+    def test_candidate_keys_bound_all_retrieval_paths(self):
+        prior = Turn.from_result("GP-1024", self.result("GP-1024")["results"])
+        effective, keys = resolve_followup("How many of those?", prior)
+        self.assertEqual(self.result(effective, candidate_keys=keys)["total"], 1)
+        self.assertEqual(self.ids("GP-1025", candidate_keys=keys), [])
+        self.assertEqual(self.ids("Materials linked to GP-1024", candidate_keys=keys), [])
+        self.assertEqual(self.ids("Tata Steel", candidate_keys=keys, collections=["visitors"]), [])
+        self.assertLessEqual(set(self.ids("vehicle pass", candidate_keys=keys)), {"GP-1024"})
+        self.update_state(lambda state: state["collections"]["gatePasses"].pop(0))
+        self.assertEqual(self.result(effective, candidate_keys=keys)["total"], 0)
 
 
 if __name__ == "__main__":

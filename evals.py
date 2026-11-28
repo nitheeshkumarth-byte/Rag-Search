@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 import chromadb
 
 from rag.demo import DEMO_SCOPE, seed_global_demo
+from rag.conversation import Turn, resolve_followup
 from rag.search import MiniLM, WorkplaceSearch
 
 
@@ -45,8 +46,15 @@ def main():
             success = bool(acceptable and authorized and result["total"] == total)
             passed += success
             print(f"{'PASS' if success else 'FAIL'} {name} | ids={ids} | total={result['total']}")
-    print(f"{passed}/{len(CASES)} retrieval evaluations passed")
-    return 0 if passed == len(CASES) else 1
+        prior = search.search("Pending gate passes", DEMO_SCOPE, limit=1)
+        effective, candidates = resolve_followup("How many of those?", Turn.from_result(prior["query"], prior["results"]))
+        followup = search.search(effective, DEMO_SCOPE, candidate_keys=candidates)
+        success = followup["total"] == 1 and followup["results"] == prior["results"]
+        print(f"{'PASS' if success else 'FAIL'} follow-up count | total={followup['total']}")
+        passed += success
+    total = len(CASES) + 1
+    print(f"{passed}/{total} retrieval evaluations passed")
+    return 0 if passed == total else 1
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 from tokenizers import Tokenizer
 
 from .query import normalize, plan_query, words
-from .schema_registry import COLLECTIONS, DEMO_GUIDES, IDENTIFIERS, MODULE_ROUTES, RELATIONSHIPS, STATUS_FIELDS
+from .schema_registry import COLLECTIONS, DEMO_GUIDES, IDENTIFIERS, MODULE_ROUTES, RELATIONSHIPS, STATUS_FIELDS, WORKPLACE_COLLECTIONS
 
 
 INTERNAL_LINKS = {"workerId", "facilityPassId", "vehiclePassId", "linkedMovementId", "routeId"}
@@ -150,7 +150,7 @@ class WorkplaceSearch:
         if projection is None:
             if not demo_catalog:
                 raise ValueError("Live indexes require a verified field projection")
-            self.projection = allowed
+            self.projection = {key: allowed[key] for key in WORKPLACE_COLLECTIONS}
         else:
             self.projection = {key: frozenset(fields) for key, fields in projection.items()}
             if any(key not in allowed or not fields <= allowed[key] for key, fields in self.projection.items()):
@@ -232,7 +232,13 @@ class WorkplaceSearch:
                               for number, text in enumerate(self.embed.chunks(record.text))]
                     revisions = {record.key: sha256(json.dumps([record.key, record.text]).encode()).hexdigest() for record in batch}
                     ids = [f"{revisions[key]}-{number}" for key, number, _ in chunks]
-                    self.vectors.upsert(ids=ids, embeddings=self.embed([part[2] for part in chunks]))
+                    texts = [part[2] for part in chunks]
+                    payload = {}
+                    if self.projection.keys() == {"recipes"}:
+                        payload = {"documents": texts,
+                                   "metadatas": [{"recipe_id": documents[key].id, "chunk": number}
+                                                 for key, number, _ in chunks]}
+                    self.vectors.upsert(ids=ids, embeddings=self.embed(texts), **payload)
                     index.executemany("INSERT INTO vector_refs VALUES (?, ?)",
                                       ((part[0], vector_id) for part, vector_id in zip(chunks, ids, strict=True)))
                     index.executemany("INSERT INTO records VALUES (?, ?)", ((r.key, r.text) for r in batch))
@@ -335,7 +341,13 @@ class WorkplaceSearch:
                 scores[key] += 1 / (60 + rank)
         return scores
 
-    def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None):
+    def scope_revision(self, scope):
+        with closing(self._source_connection()) as source:
+            records = self._documents(source, scope)
+        snapshot = [(key, record.text, record.attrs, record.links) for key, record in sorted(records.items())]
+        return sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+
+    def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None):
         if not isinstance(scope, Scope):
             raise PermissionError("Search requires a server-resolved scope")
         if not 1 <= len(query.strip()) <= 300 or not 1 <= limit <= 20 or mode not in {"auto", "suggest"}:
@@ -346,10 +358,13 @@ class WorkplaceSearch:
         plan = plan_query(query, self.now().date())
         with closing(self._source_connection()) as source:
             authorized = self._documents(source, scope)
+        if candidate_keys is not None:
+            keys = set(candidate_keys)
+            authorized = {key: record for key, record in authorized.items() if key in keys}
         documents = {key: r for key, r in authorized.items() if (selected is None or r.collection in selected)
                      and (record_date is None or r.attrs["date"] == record_date)}
         response = {"query": query, "intent": plan.intent, "total": None, "results": []}
-        catalog = self._catalog(query, scope, selected, plan, prefix=mode == "suggest")
+        catalog = self._catalog(query, scope, selected, plan, prefix=mode == "suggest") if candidate_keys is None else []
         if plan.intent in {"navigation", "help"} and mode == "auto":
             return {**response, "results": catalog[:limit]}
         exact = self._exact(documents, query)

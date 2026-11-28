@@ -1,0 +1,5 @@
+include .env.example
+include Dockerfile
+include .dockerignore
+include evals.py
+include integrations/recipe_box_searchbar.py

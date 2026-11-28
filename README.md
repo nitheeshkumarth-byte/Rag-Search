@@ -2,25 +2,37 @@
 
 Workplace Global Search is a Python backend that searches 23 Workplace Operations collections through two HTTP endpoints. It supports exact identifiers, keyword and semantic search, filters, counts, and linked records.
 
-## Run locally
+## Install the package
+
+The Python package is `workplace-rag-search` and its CLI is `workplace-search`. Install it from this checkout or from a built wheel.
 
 Use Python 3.11 or newer. Run these commands from the project directory in PowerShell.
 
 ```powershell
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install .
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-.\.venv\Scripts\python.exe api.py
+.\.venv\Scripts\workplace-search.exe
 ```
+
+To run an installed wheel in a different workspace, copy `.env.example` into that workspace as `.env`, then start the CLI from there. The service uses that directory for relative settings and runtime paths. The wheel contains the API, search module, and demo UI.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install .\dist\workplace_rag_search-0.1.0-py3-none-any.whl
+```
+
+To create the distribution, install the `build` utility and run `python -m build` from this checkout. `requirements.txt` is the source of the runtime dependency pins for both the wheel and the container.
 
 Open `http://127.0.0.1:8775/` for a test page with prefilled API inputs and sample queries. The demo seeds every field in the search registry across the synthetic records. SQLite handles records, exact counts, and FTS5 keyword search. ChromaDB stores MiniLM vectors and searches only the current versions of authorized records. Reciprocal rank fusion combines keyword and vector rankings. The worker checks the event journal every five seconds and reconciles state on changes, including side effects. It also reconciles every two minutes when the journal is quiet. SQLite commits keywords, references to Chroma vectors, and the journal checkpoint together.
 
-The API loads the root `.env` file at startup. Process environment variables override `.env` values. The first startup downloads MiniLM if the cache is empty.
+The API loads `.env` from the working directory. Process environment variables override `.env` values. The first startup downloads MiniLM if the cache is empty.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `SEARCH_PORT` | `8775` | Local HTTP port. The demo binds to `127.0.0.1`. |
-| `SEARCH_DATA_DIR` | `data` | Runtime directory. Relative paths resolve from the project root. |
+| `SEARCH_BIND_HOST` | `127.0.0.1` | Listener address. The Docker image uses `0.0.0.0` inside the container. |
+| `SEARCH_PORT` | `8775` | HTTP port. |
+| `SEARCH_DATA_DIR` | `data` | Runtime directory. Relative paths resolve from the working directory. |
+| `RECIPE_BOX_URL` | Empty | Optional running public Recipe Box origin. An empty value selects the Workplace demo. |
 | `SEARCH_ENABLE_GROQ` | `false` | Enables optional answers via Groq. |
 | `GROQ_API_KEY` | Empty | Server-side secret required when Groq is enabled. |
 | `GROQ_MODEL` | `openai/gpt-oss-20b` | Model used for optional answers. |
@@ -43,11 +55,22 @@ rag/
   schema_registry.py    Collection fields, relationships, and routes
   search.py             Ingestion, indexing, synchronization, and retrieval
 tests/                  Search and API contract tests
-static/                 Local test page and its assets
+rag/static/             Packaged test page and its assets
 data/                   Local runtime files, generated on startup
 evals.py                Retrieval evaluations with synthetic records
 .env.example            Configuration template
 ```
+
+## Run in Docker
+
+Build the image and publish it on the host's loopback address. The named volume keeps the SQLite index, Chroma data, and model cache across container restarts.
+
+```powershell
+docker build -t workplace-rag-search:0.1.0 .
+docker run --rm --name workplace-search -p 127.0.0.1:8775:8775 -v workplace-search-data:/data workplace-rag-search:0.1.0
+```
+
+Use an unused port or stop the native demo before starting the container. For a host port other than `8775`, set `SEARCH_PORT` to that port in the container and publish the same port on both sides. Pass optional Groq secrets through your host environment or an ignored environment file. When using `--env-file .env`, override the local template defaults with `-e SEARCH_BIND_HOST=0.0.0.0 -e SEARCH_DATA_DIR=/data`. Keep the demo private. A live website still needs the authenticated workspace adapter described below.
 
 ## API contract
 
@@ -63,6 +86,14 @@ Invoke-RestMethod "$baseUrl$($inputResult.output)"
 ```
 
 The input accepts `query` (1–300 characters), an optional `limit` (1–20), `filters.collections`, `filters.date` (`YYYY-MM-DD`), `mode` (`auto` or `suggest`), and `answer` (a boolean). The output includes the request ID, query, intent, and results. Counts also include a numeric `total`. Outputs are available for up to five minutes, subject to a 128-output limit. Unknown or expired IDs return `404`. During index startup, new input can return `503`.
+
+### Follow-up queries
+
+Start a conversation with `{"query":"Pending gate passes","conversation_id":null}`. Fetch the response using the receipt's `output` URL, then send `{"query":"How many of those?","conversation_id":"<returned ID>"}`. Keep the HTTP session cookie and use the receipt's full `output` URL, including any role parameter. Omit the conversation field for stateless search.
+
+“Those” refers to the records returned on the previous turn. The service intersects those records with the current permissions and filters before searching or counting. Conversations keep up to six turns, expire after 15 minutes of inactivity, and are lost on service restart. A `404` with `conversation_unavailable` means the client needs to start a new conversation. The demo's **New conversation** control and role selector reset the browser's current conversation.
+
+Follow-up retrieval works without Groq. When Groq supplies cached-token usage, the service can log the count at debug level. Provider-managed model caching is independent of conversation history and does not affect permission checks or citation verification.
 
 The page includes dated maintenance tickets and security incidents. Its role selector simulates five roles on synthetic data. `role` accepts `operator` (the default), `reception`, `maintenance`, `security`, or `site-admin`. The backend resolves the selected role to a fixed scope and applies it to records, counts, linked results, and answer evidence. For example, Reception cannot see maintenance issues, and only Site admin can see the restricted visitor sample. Every role remains limited to the demo workplace. In production, resolve the role from the authenticated identity on the server.
 
@@ -107,3 +138,21 @@ The supplied `api.py` starts and seeds the local demo. A live workspace needs it
 ## Verification
 
 Run retrieval evaluations with `.\.venv\Scripts\python.exe evals.py`. They use real MiniLM and Chroma with a separate synthetic index. Run the guardrail and search tests with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. The guardrail tests simulate provider output and require no API key.
+
+## Recipe Box integration test
+
+Keep the Recipe Box checkout in `recipe-box/` and run its app separately. That checkout, imported records and photos, `.env`, and local indexes are excluded from the package and Docker build. Start another search instance from this project and point it at the running Recipe Box origin.
+
+```powershell
+.\.venv\Scripts\python.exe api.py --port 8776 --recipe-box-url http://127.0.0.1:8791
+```
+
+Open `http://127.0.0.1:8776/` to search recipe titles and ingredients through the same two search endpoints. The adapter reads the anonymous catalog and recipe details on startup and every five minutes. It does not use cookies or access signed-in recipe collections. SQLite and Chroma files for this origin live separately under `data/recipe-box-*/`. If a refresh fails, the adapter retains the most recent complete catalog when available.
+
+To use the search backend from the native Recipe Box search bar, start Recipe Box with `integrations/recipe_box_searchbar.py` using a Python environment with the cloned application's dependencies. Pass `--database` with the path to its local SQLite database. Start the search adapter on port `8776` as shown above, then open `http://127.0.0.1:8791/`. The launcher hooks the existing search function at runtime. It retains literal matches, adds publicly visible semantic matches that pass Recipe Box's tag and favorites filters, and uses native literal search for signed-in users or when the search service is unavailable.
+
+For a public follow-up, search for an ingredient, then search for “How many of those?” or “Which of those contain lemon?” on the same search bar. The launcher limits follow-ups to recipes from the immediately preceding results page that still pass the current access and filter rules. The **+** at the end of the search bar starts a new conversation and clears the current query. This uses local conversation memory and works without Groq.
+
+The local import uses a copy of the supplied `recipe-box/Db/recipes.db` and its matching photos under `data/recipe-box-import/`. Pass `--database data/recipe-box-import/recipes.sqlite3 --uploads data/recipe-box-import/uploads` to use that copy with the native search launcher. Keep the original `Db/` folder as the import source.
+
+The recipe search worker converts public titles, ingredients, servings, tags, origin, and instructions into Chroma documents and embeddings every five minutes. The Chroma collection lives in `data/recipe-box-*/search-v2.chroma/`. Each vector includes its recipe ID and chunk number. SQLite remains the source for recipe records and photo links.

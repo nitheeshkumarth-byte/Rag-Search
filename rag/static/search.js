@@ -12,6 +12,8 @@ const results = document.querySelector('#results');
 const generated = document.querySelector('#generated');
 const trace = document.querySelector('#trace');
 const submit = form.querySelector('.primary');
+const reset = document.querySelector('#new-conversation');
+let conversationId = null;
 
 function updateRoleScope() {
   const allowed = new Set(role.selectedOptions[0].dataset.collections.split(' '));
@@ -23,19 +25,32 @@ function updateRoleScope() {
   roleScope.textContent = `This demo role can search ${allowed.size} collections. The date filter matches the record’s registered date.`;
 }
 
-role.addEventListener('change', () => {
-  updateRoleScope();
+function clearConversation(message) {
+  conversationId = null;
   results.replaceChildren();
   generated.hidden = true;
-  status.textContent = 'Run a search with the selected demo role.';
+  status.textContent = message;
   trace.textContent = 'Submit a query to inspect the JSON.';
+}
+
+reset.addEventListener('click', () => {
+  clearConversation('New conversation ready.');
+  query.focus();
+});
+role.addEventListener('change', () => {
+  updateRoleScope();
+  clearConversation('Run a search with the selected demo role.');
 });
 updateRoleScope();
 
 async function readJson(path, options) {
   const response = await fetch(path, options);
   const body = await response.json();
-  if (!response.ok) throw new Error(body.error || `Request failed (${response.status}).`);
+  if (!response.ok) {
+    const error = new Error(body.error || `Request failed (${response.status}).`);
+    error.code = body.code;
+    throw error;
+  }
   return body;
 }
 
@@ -45,6 +60,8 @@ function showResults(output) {
     ? `${total} ${total === 1 ? 'match' : 'matches'} · ${records.length} shown`
     : `${records.length} ${records.length === 1 ? 'result' : 'results'}`;
   if (!records.length && !total) status.textContent = 'No matching records in the demo scope.';
+  if (output.result_scope === 'previous_results') status.textContent += ' · limited to previous results';
+  if (output.message) status.textContent = output.message;
   if (answerText) {
     generated.hidden = false;
     generated.textContent = sources?.length ? `${answerText} Sources: ${sources.join(', ')}` : answerText;
@@ -56,7 +73,14 @@ function showResults(output) {
     const row = document.createElement('li');
     const title = document.createElement('h3');
     const metadata = document.createElement('p');
-    title.textContent = record.title;
+    if (record.url) {
+      const link = document.createElement('a');
+      link.href = record.url;
+      link.textContent = record.title;
+      title.append(link);
+    } else {
+      title.textContent = record.title;
+    }
     metadata.className = 'meta';
     metadata.textContent = [record.id, record.collection, record.status, record.route].filter(Boolean).join(' · ');
     row.append(title, metadata);
@@ -73,6 +97,7 @@ form.addEventListener('submit', async event => {
   event.preventDefault();
   if (submit.disabled) return;
   const payload = { query: query.value.trim(), role: role.value, limit: limit.valueAsNumber, mode: mode.value, answer: answer.value === 'true' };
+  if (mode.value === 'auto') payload.conversation_id = conversationId;
   if (collection.value || recordDate.value) payload.filters = {};
   if (collection.value) payload.filters.collections = [collection.value];
   if (recordDate.value) payload.filters.date = recordDate.value;
@@ -81,21 +106,28 @@ form.addEventListener('submit', async event => {
   status.textContent = 'Searching…';
   submit.disabled = true;
   role.disabled = true;
+  reset.disabled = true;
   results.replaceChildren();
   generated.hidden = true;
   try {
     const receipt = await readJson('/api/input', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
     });
-    const outputPath = `/api/output?id=${encodeURIComponent(receipt.requestId)}`;
+    const outputPath = receipt.output;
     const output = await readJson(outputPath);
+    if (output.conversation_id) conversationId = output.conversation_id;
     showResults(output);
     trace.textContent = `${request}\n\n${JSON.stringify(receipt, null, 2)}\n\nGET ${outputPath}\n${JSON.stringify(output, null, 2)}`;
   } catch (error) {
-    status.textContent = error.message;
+    if (error.code === 'conversation_unavailable') {
+      clearConversation('Conversation expired. Run the query again to start fresh.');
+    } else {
+      status.textContent = error.message;
+    }
   } finally {
     submit.disabled = false;
     role.disabled = false;
+    reset.disabled = false;
   }
 });
 
@@ -107,7 +139,10 @@ mode.addEventListener('change', () => {
 document.querySelector('.examples').addEventListener('click', event => {
   const sample = event.target.closest('button[data-query]');
   if (!sample || submit.disabled) return;
-  if (sample.dataset.role) role.value = sample.dataset.role;
+  if (sample.dataset.role && role.value !== sample.dataset.role) {
+    role.value = sample.dataset.role;
+    clearConversation('Run a search with the selected demo role.');
+  }
   query.value = sample.dataset.query;
   collection.value = sample.dataset.collection || '';
   updateRoleScope();

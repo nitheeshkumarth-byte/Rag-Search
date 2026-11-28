@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "workplace-rag-search"
+version = "0.1.0"
+description = "Hybrid SQLite and Chroma search service for workplace records and Recipe Box"
+readme = "README.md"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[project.scripts]
+workplace-search = "api:main"
+
+[tool.setuptools]
+packages = ["rag"]
+py-modules = ["api"]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.package-data]
+rag = ["static/*.html", "static/*.css", "static/*.js"]

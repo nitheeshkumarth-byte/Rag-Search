@@ -3,6 +3,11 @@
 !/.env.example
 .venv/
 /data/
+/recipe-box-integration/
+/recipe-box/
+/build/
+/dist/
+*.egg-info/
 *.chroma/
 *.sqlite3
 *.sqlite3-wal
