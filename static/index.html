@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workplace Search Demo</title>
+  <link rel="stylesheet" href="/search.css">
+  <script defer src="/search.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="context">WORKPLACE OPERATIONS / SEARCH DEMO</p>
+      <h1>Search the workplace</h1>
+      <p>Test searches and compare access across synthetic workplace roles.</p>
+    </header>
+    <form id="search-form">
+      <label for="query">Search query</label>
+      <div class="search-row">
+        <input type="search" id="query" value="Pending gate passes" maxlength="300" required>
+        <button class="primary" type="submit">Run search</button>
+      </div>
+      <div class="settings">
+        <label>Demo role<select id="role" aria-describedby="role-scope"><!-- roles --></select></label>
+        <label>Collection<select id="collection"><option value="">All collections</option><!-- collections --></select></label>
+        <label>Record date<input id="record-date" type="date"></label>
+        <label>Result limit<input id="limit" type="number" min="1" max="20" value="10" required></label>
+        <label>Mode<select id="mode"><option value="auto">Automatic</option><option value="suggest">Suggestions</option></select></label>
+        <label>Answer<select id="answer"><option value="false">Results only</option><option value="true">Include answer</option></select></label>
+      </div>
+      <p class="meta" id="role-scope"></p>
+      <div class="examples" aria-label="Sample queries">
+        <button type="button" data-query="GP-1024">Exact ID</button>
+        <button type="button" data-query="Something that cools the building is losing gas" data-collection="serviceTickets">Semantic match</button>
+        <button type="button" data-query="Tata Steel">Keyword match</button>
+        <button type="button" data-query="How many visitors came today?" data-answer="true">Count visitors</button>
+        <button type="button" data-query="Materials linked to GP-1024" data-collection="materials">Linked records</button>
+        <button type="button" data-query="gat" data-mode="suggest">Suggestions</button>
+        <button type="button" data-query="VIS-104">Restricted record</button>
+        <button type="button" data-query="Water dripping in warehouse" data-collection="serviceTickets" data-date="__YESTERDAY__" data-role="maintenance">Dated maintenance issue</button>
+        <button type="button" data-query="Count incidents yesterday" data-collection="incidents" data-role="security">Yesterday’s incidents</button>
+      </div>
+    </form>
+    <section class="output" aria-labelledby="output-title">
+      <h2 id="output-title">Search results</h2>
+      <p id="status" role="status">Run the sample query to see results.</p>
+      <p id="generated" hidden></p>
+      <ul id="results"></ul>
+      <details><summary>API request and response</summary><pre id="trace">Submit a query to inspect the JSON.</pre></details>
+    </section>
+  </main>
+</body>
+</html>
