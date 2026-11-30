@@ -6,9 +6,14 @@ from tempfile import TemporaryDirectory
 
 import chromadb
 
-from rag.demo import DEMO_SCOPE, seed_global_demo
+from rag.demo import demo_records
+from rag.roles import load_roles
 from rag.conversation import Turn, resolve_followup
 from rag.search import MiniLM, WorkplaceSearch
+
+
+DEMO_CONFIG = load_roles()
+DEMO_SCOPE = DEMO_CONFIG.roles[DEMO_CONFIG.default_role][1]
 
 
 CASES = (
@@ -31,11 +36,9 @@ def main():
     passed = 0
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        source = root / "demo.sqlite3"
-        seed_global_demo(source)
-        search = WorkplaceSearch(source, root / "eval.sqlite3", workplace_field="workplaceId", workplace_id="demo",
+        search = WorkplaceSearch(root / "eval.chroma", workplace_field="workplaceId", workplace_id="demo",
                                  embedder=MiniLM(args.models), demo_catalog=True, vector_client=chromadb.EphemeralClient())
-        search.refresh()
+        search.initialize(demo_records)
         for name, query, expected, total in CASES:
             result = search.search(query, DEMO_SCOPE)
             ids = [row["id"] for row in result["results"]]

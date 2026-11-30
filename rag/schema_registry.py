@@ -44,8 +44,13 @@ COLLECTIONS = {
 }
 
 WORKPLACE_COLLECTIONS = frozenset(COLLECTIONS)
-RECIPE_FIELDS = ("title", "ingredients", "servings", "tags", "origin", "instructions")
-COLLECTIONS["recipes"] = Collection("Recipes", ("recipe",), RECIPE_FIELDS)
+FILTER_ONLY_FIELDS = {
+    "gatePasses": frozenset({"entryPurpose", "entryRecordedAt"}),
+    "incidents": frozenset({"entryOutcome", "workPermitStatus", "entryRecordedAt", "exitRecordedAt",
+                            "permitExpiresAt", "personName"}),
+    "serviceTickets": frozenset({"assignedAt", "lifecycleHistory"}),
+    "visitors": frozenset({"registrationPoint", "entryRecordedAt", "exitRecordedAt"}),
+}
 
 IDENTIFIERS = frozenset({"vehicleNo", "awbNumber", "vendorCode", "rgpNumber", "workOrder", "challanNo", "ewayBillNo", "grnNumber", "invoiceNo", "po"})
 

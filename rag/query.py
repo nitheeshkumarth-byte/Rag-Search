@@ -31,6 +31,42 @@ FLAGS = {
     "gatePasses": ("isOverdue", r"\boverdue\b"),
     "contractors": ("documentsExpired", r"\bexpired documents\b"),
 }
+ASSIGNED = re.compile(r"\bassigned\b")
+PRIORITY = re.compile(r"\b(?:(low|medium|high|critical|urgent) (?:priority|proiority)|"
+                      r"(?:priority|proiority) (?:is )?(low|medium|high|critical|urgent))\b")
+SEVERITY = re.compile(r"\b(?:(low|medium|high|critical) severity|severity (?:is )?(low|medium|high|critical))\b")
+IT_TICKETS = re.compile(r"\b(?:it|i t|information technology)(?: (?:service|support))? tickets?\b"
+                        r"|\btickets? (?:in|from|for) (?:it|i t|information technology)\b")
+PENDING_TICKET_STATUSES = frozenset({"pending", "open", "assigned", "in progress", "on hold"})
+RECEPTION_REGISTRATION = re.compile(
+    r"\b(?:registered|registrations?) (?:at|through|via) (?:the )?(?:reception(?: desk)?|front desk)\b"
+)
+MISSING_WORK_PERMIT = re.compile(
+    r"\b(?:without |no |missing |(?:do not|don t|dont|does not|doesn t|did not|didn t|didnt) have )"
+    r"(?:(?:a|an|the) )?work permits?\b"
+)
+CONFIRMED_ENTRY = re.compile(r"\b(?:(?:but )?(?:still )?entered|entries)\b")
+NO_RECORDED_EXIT = re.compile(
+    r"\b(?:(?:haven t|havent|hasn t|hasnt|have not|has not|not) (?:left|checked out|exited)"
+    r"|still (?:inside|on ?site)|no (?:recorded )?exit)\b"
+)
+PERMIT_EXPIRY = re.compile(
+    r"\b(?:after (?:(?:the|their) )?(?:work )?permits? (?:ended|expired)"
+    r"|(?:after|past) (?:(?:the|their) )?(?:work )?permit (?:expiry|expiration)"
+    r"|with (?:an? )?expired (?:work )?permits?)\b"
+)
+COUNT_DATE_SUFFIX = r"(?: (?:on )?(?P<day>today|yesterday|\d{4} \d{2} \d{2}))?$"
+VISITOR_MOVEMENTS = re.compile(
+    r"^(?:how many|count(?: of)?|total) (?:(?:visitors|visits) )?"
+    r"(?:entered|came in|checked in|entries)(?: visitors)? "
+    r"(?:and|versus|vs) (?:how many )?(?:(?:visitors|visits) )?"
+    r"(?:out|went out|exited|left|checked out|exits)(?: visitors)?"
+    + COUNT_DATE_SUFFIX
+)
+UNLOADING_VEHICLES = re.compile(
+    r"^(?:how many|count(?: of)?|total) vehicles? (?:that )?(?:entered|came in|checked in) (?:for unloading|to unload)"
+    + COUNT_DATE_SUFFIX
+)
 
 
 @dataclass(frozen=True)
@@ -39,56 +75,121 @@ class Plan:
     collection: str | None
     filters: tuple[tuple[str, str], ...] = ()
     grouped: bool = False
+    count_mode: str | None = None
 
 
 def plan_query(query, today):
     text = normalize(query)
+    if movement := (VISITOR_MOVEMENTS.fullmatch(text) or UNLOADING_VEHICLES.fullmatch(text)):
+        day = movement["day"]
+        if day == "today":
+            event_date = today
+        elif day == "yesterday":
+            event_date = today - timedelta(days=1)
+        else:
+            event_date = date.fromisoformat(day.replace(" ", "-")) if day else None
+        filters = (("date", event_date.isoformat()),) if event_date else ()
+        if movement.re is UNLOADING_VEHICLES:
+            return Plan("count", "gatePasses", filters, count_mode="unloading_vehicles")
+        return Plan("count", "visitors", filters, count_mode="visitor_movements")
     phrase = f" {text} "
     collection = next((key for alias, key in ALIASES if f" {alias} " in phrase), None)
     if re.search(r"^(how (?:do|can|should|to)\b|help\b|guide\b)", text):
         return Plan("help", collection)
+    missing_permit_entry = (
+        MISSING_WORK_PERMIT.search(text) and CONFIRMED_ENTRY.search(text)
+        and not re.search(r"\b(?:not entered|never entered|denied entry|blocked entry)\b", text)
+    )
+    overdue_exit = NO_RECORDED_EXIT.search(text) and PERMIT_EXPIRY.search(text)
+    if missing_permit_entry or overdue_exit:
+        collection = "incidents"
     relationship = re.search(r"\b(?:linked|related|associated|connected)\s+(?:to|with)\b", text)
     if relationship:
         target = f" {text[:relationship.start()].strip()} "
         related_collection = next((key for alias, key in ALIASES if f" {alias} " in target), None)
         if related_collection or re.search(r"\b\w+[-/]\w*\d\w*\b", query):
             return Plan("relationship", related_collection)
-    if collection and (any(text == alias for alias, _ in ALIASES) or re.match(r"^(?:open|go to|navigate to|create|register|new)\b", text)):
+    navigation = r"^(?:open|go to|navigate to|create|register|new|where (?:can|do) i (?:find|see|open|view))\b"
+    it_tickets = collection == "serviceTickets" and IT_TICKETS.search(text)
+    open_it = it_tickets and text.startswith("open ")
+    if collection and (any(text == alias for alias, _ in ALIASES) or (not open_it and re.match(navigation, text))):
         return Plan("navigation", collection)
 
     filters = []
+    if missing_permit_entry:
+        filters.append(("enteredWithoutWorkPermit", "1"))
+    if overdue_exit:
+        filters.append(("noExitAfterPermitExpiry", "1"))
+    if it_tickets:
+        filters.append(("category", "it"))
     for phrase_text, status in STATUS_PHRASES.items():
         if f" {phrase_text} " in phrase:
             if collection == "couriers" and status == "pending":
                 status = "pending collection"
-            filters.append(("status", status))
+            if collection == "serviceTickets" and status == "pending":
+                filters.append(("ticketPending", "1"))
+            else:
+                filters.append(("status", status))
             break
     if flag := FLAGS.get(collection):
         if re.search(flag[1], text):
             filters.append((flag[0], "1"))
+    level = {"serviceTickets": ("priority", PRIORITY), "incidents": ("severity", SEVERITY)}.get(collection)
+    level_match = level[1].search(text) if level else None
+    if level_match:
+        filters.append((level[0], level_match[1] or level_match[2]))
+    reception_registration = (RECEPTION_REGISTRATION.search(text) if collection == "visitors" else None)
+    if reception_registration:
+        if re.search(r"\b(?:not|never) $", text[:reception_registration.start()]):
+            raise ValueError("Ask for visitors registered at reception, with an optional date or status.")
+        filters.append(("registrationPoint", "reception"))
+    assignment = collection == "serviceTickets" and ASSIGNED.search(text) is not None
+    if assignment and re.search(r"\b(?:not assigned|never assigned|assigned to)\b", text):
+        raise ValueError("Ticket assignment searches support dates within the selected role’s scope.")
+    resolution = collection == "serviceTickets" and ("status", "resolved") in filters
+    date_field = "assignedDate" if assignment else "resolvedDate" if resolution else "date"
     if re.search(r"\btoday\b", text):
-        filters.append(("date", today.isoformat()))
+        filters.append((date_field, today.isoformat()))
     elif re.search(r"\byesterday\b", text):
-        filters.append(("date", (today - timedelta(days=1)).isoformat()))
+        filters.append((date_field, (today - timedelta(days=1)).isoformat()))
     elif match := re.search(r"\b\d{4}-\d{2}-\d{2}\b", query):
-        filters.append(("date", date.fromisoformat(match[0]).isoformat()))
+        filters.append((date_field, date.fromisoformat(match[0]).isoformat()))
+    elif assignment:
+        filters.append(("hasAssignmentDate", "1"))
+    if any(field == "resolvedDate" for field, _ in filters):
+        filters.remove(("status", "resolved"))
 
     if re.match(r"^(?:how many|count|number of|total)\b", text):
         remainder = text
+        if it_tickets:
+            remainder = IT_TICKETS.sub(" ", remainder)
         recognized = [alias for alias, key in ALIASES if key == collection]
         recognized += [phrase for phrase in STATUS_PHRASES if f" {phrase} " in f" {text} "]
         for phrase_text in sorted(recognized, key=len, reverse=True):
             remainder = re.sub(rf"\b{re.escape(phrase_text)}\b", " ", remainder)
         if flag := FLAGS.get(collection):
             remainder = re.sub(flag[1], " ", remainder)
+        if level_match:
+            remainder = level[1].sub(" ", remainder)
+        if assignment:
+            remainder = ASSIGNED.sub(" ", remainder)
+        if reception_registration:
+            remainder = RECEPTION_REGISTRATION.sub(" ", remainder)
+        if missing_permit_entry:
+            remainder = CONFIRMED_ENTRY.sub(" ", MISSING_WORK_PERMIT.sub(" ", remainder))
+        if overdue_exit:
+            remainder = NO_RECORDED_EXIT.sub(" ", PERMIT_EXPIRY.sub(" ", remainder))
         remainder = re.sub(r"\b\d{4} \d{2} \d{2}\b", " ", remainder)
         supported = {"how", "many", "count", "number", "of", "total", "the", "are", "is", "were", "was",
                      "currently", "today", "yesterday", "came", "arrived", "by", "status", "there", "who",
                      "on", "for", "have", "has", "records", "that", "s"}
+        if level_match:
+            supported.add("with")
         if set(words(remainder)) - supported:
-            raise ValueError("Counts support collection, status, date, overstay, and status grouping.")
+            raise ValueError("Counts support collection, status, date, reception registration, ticket assignment and resolution, "
+                             "visitor entries and exits, confirmed entries without work permits, overstay, and status grouping.")
         return Plan("count", collection, tuple(filters), " by status " in phrase)
-    if re.match(r"^(?:summarize|summarise|summary of)\b", text):
+    if re.match(r"^(?:summ[ae]rr?i[sz]e|summary of)\b", text):
         return Plan("summary", collection, tuple(filters))
     if filters and collection:
         return Plan("filtered_search", collection, tuple(filters))

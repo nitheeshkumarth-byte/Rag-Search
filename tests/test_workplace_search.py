@@ -10,13 +10,22 @@ from unittest.mock import Mock, patch
 
 import chromadb
 
-from api import Handler, OUTPUT_TTL, SearchServer
+from api import Handler, OUTPUT_TTL, SearchServer, summarize_results
 from rag.conversation import ConversationStore, Turn, resolve_followup
-from rag.demo import DEMO_ROLES, DEMO_SCOPE, seed_global_demo
+from rag.demo import demo_records
 from rag.guardrails import ground_answer, prepare_excerpts
-from rag.recipe_box import RECIPE_ROLES, RecipeBoxSearch
+from rag.roles import ROLES_FILE, load_roles
+from rag.migrate import read_legacy_records
 from rag.schema_registry import COLLECTIONS, STATUS_FIELDS, WORKPLACE_COLLECTIONS
 from rag.search import Scope, WorkplaceSearch
+from rag.workplace_schema import RELATIONSHIP_COLLECTION, SCHEMA_COLLECTION, initialize_demo_schema, load_workplace_schema
+from rag.site_sample import SAMPLE_ROLES, sample_users
+
+
+DEMO_CONFIG = load_roles()
+DEMO_ROLES = DEMO_CONFIG.visible_roles
+DEMO_API_ROLES = DEMO_CONFIG.roles
+DEMO_SCOPE = DEMO_API_ROLES[DEMO_CONFIG.default_role][1]
 
 
 class TestEmbedding:
@@ -38,25 +47,20 @@ class WorkplaceSearchTest(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.source = Path(temp.name) / "source.sqlite"
-        self.index = Path(temp.name) / "search.sqlite"
+        self.path = Path(temp.name) / "workplace.chroma"
         self.now = datetime(2026, 11, 27, 10, tzinfo=timezone.utc)
         self.embed = TestEmbedding()
-        seed_global_demo(self.source, self.now.date())
         self.search = self.make_search(demo_catalog=True)
-        self.search.refresh()
+        self.search.initialize(lambda: demo_records(self.now.date()))
 
     def make_search(self, **options):
-        return WorkplaceSearch(self.source, self.index, workplace_field="workplaceId", workplace_id="demo",
+        return WorkplaceSearch(self.path, workplace_field="workplaceId", workplace_id="demo",
                                embedder=self.embed, now=lambda: self.now, vector_client=chromadb.EphemeralClient(), **options)
 
-    def update_state(self, edit, *, event=True):
-        with closing(sqlite3.connect(self.source)) as db, db:
-            state = json.loads(db.execute("SELECT data FROM state WHERE id = 1").fetchone()[0])
-            edit(state)
-            db.execute("UPDATE state SET data = ?", (json.dumps(state),))
-            if event:
-                db.execute("INSERT INTO events(collection) VALUES ('gatePasses')")
+    def update_state(self, edit):
+        state = {"collections": self.search.load_records()}
+        edit(state)
+        self.search.replace_records(state["collections"])
 
     def result(self, query, **kwargs):
         return self.search.search(query, DEMO_SCOPE, **kwargs)
@@ -74,11 +78,12 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertEqual(self.ids("Create visitor"), ["route-visitors"])
         self.assertEqual(self.ids("How do I approve a work permit?"), ["guide-permits"])
         self.assertIn("route-gatePasses", self.ids("gat", mode="suggest"))
+        self.assertIn("ST-1044", self.ids("forklfit", mode="suggest"))
+        self.assertEqual(self.ids("Where can I find gate passes?"), ["route-gatePasses"])
         self.assertEqual(self.result("Problems related to electrical equipment")["intent"], "hybrid")
 
     def test_demo_populates_every_search_field(self):
-        with closing(sqlite3.connect(self.source)) as db:
-            collections = json.loads(db.execute("SELECT data FROM state WHERE id = 1").fetchone()[0])["collections"]
+        collections = self.search.load_records()
         for key in WORKPLACE_COLLECTIONS:
             spec = COLLECTIONS[key]
             record_fields = {field for row in collections[key] for field, value in row.items() if value is not None and value != ""}
@@ -87,35 +92,200 @@ class WorkplaceSearchTest(unittest.TestCase):
                 expected.add(STATUS_FIELDS[key])
             self.assertLessEqual(expected, record_fields, key)
 
-    def test_recipe_refresh_indexes_complete_snapshots(self):
-        source = self.source.with_name("recipes.sqlite")
-        search = RecipeBoxSearch("http://127.0.0.1:8791", source, self.index.with_name("recipe-search.sqlite"),
-                                 embedder=self.embed, vector_client=chromadb.EphemeralClient())
-        scope = RECIPE_ROLES["operator"][1]
-        catalog = {"page": 1, "pages": 1, "total": 1, "recipes": [{"id": 7}]}
-        detail = {"id": 7, "title": "Chocolate cookies", "ingredients": [{"name": "dark chocolate"}],
-                  "instructions": "Bake on a lined tray.", "tags": []}
-        with patch.object(search, "read_json", side_effect=[catalog, detail]):
-            search.refresh()
-        result = search.search("dark chocolate", scope)["results"][0]
-        self.assertEqual(result["url"], "http://127.0.0.1:8791/recipe/7")
-        stored = search.vectors.get(include=["documents", "metadatas"])
-        self.assertIn("Bake on a lined tray.", stored["documents"][0])
-        self.assertEqual(stored["metadatas"][0]["recipe_id"], 7)
-        with patch.object(search, "read_json", side_effect=[catalog, OSError("Feed unavailable")]):
-            search.refresh()
-        self.assertEqual(search.search("Count recipes", scope)["total"], 1)
-        with patch.object(search, "read_json", return_value={"page": 1, "pages": 0, "total": 0, "recipes": []}):
-            search.refresh()
-        self.assertEqual(search.search("Count recipes", scope)["total"], 0)
+    def test_documented_schema_and_samples_are_saved_in_chroma(self):
+        def field_values(item, parts):
+            if not parts:
+                return [item]
+            name, *rest = parts
+            if name.endswith("[]"):
+                entries = item[name[:-2]]
+                self.assertTrue(entries)
+                return [value for entry in entries for value in field_values(entry, rest)]
+            return field_values(item[name], rest)
+
+        before = self.search.load_records()
+        initialize_demo_schema(self.search, lambda: self.fail("existing records should be kept"))
+        models = load_workplace_schema()["models"]
+        catalog = self.search.client.get_collection(SCHEMA_COLLECTION, embedding_function=None)
+        documents = catalog.get(include=["documents"])
+        self.assertEqual(set(documents["ids"]), set(models))
+        types = {str: "string", list: "array", dict: "object", bool: "boolean",
+                 int: "number", float: "number", type(None): "null"}
+        for name, document in zip(documents["ids"], documents["documents"], strict=True):
+            model = json.loads(document)
+            self.assertEqual(model["fields"], models[name]["fields"])
+            for path, expected in model["fields"].items():
+                with self.subTest(model=name, path=path):
+                    actual = field_values(model["sample"], path.split("."))
+                    if expected != "workflow-dependent":
+                        self.assertTrue(all(types[type(item)] in expected.split(" / ") for item in actual))
+        saved = self.search.load_records()
+        self.assertEqual(set(saved), set(models))
+        self.assertEqual(saved["visitors"][0]["entryRecordedAt"], before["visitors"][0]["entryRecordedAt"])
+        self.assertIn("sample@example.invalid", saved["visitors"][0]["email"])
+        self.assertEqual(self.ids("sample@example.invalid", mode="suggest"), [])
+        self.assertFalse(self.search.projection.keys() - WORKPLACE_COLLECTIONS)
+        dictionary = self.search.client.get_collection(RELATIONSHIP_COLLECTION, embedding_function=None)
+        joins = json.loads(dictionary.get(ids=["join-keys"], include=["documents"])["documents"][0])
+        self.assertEqual(len(joins["relationships"]), 13)
+        for name, record_ids in joins["sample"]["records"].items():
+            self.assertLessEqual(set(record_ids), {row.get("id") for row in saved[name]})
+        stored_roles = {role["id"] for role in saved["ALL_ROLES"]}
+        self.assertLessEqual(DEMO_ROLES.keys(), SAMPLE_ROLES.keys())
+        self.assertLessEqual(SAMPLE_ROLES.keys(), stored_roles)
+        for role_id, (_, _, names) in SAMPLE_ROLES.items():
+            stored_names = {user["name"] for user in saved["INITIAL_USERS"] if user["roleId"] == role_id}
+            self.assertEqual(len(names), 3)
+            self.assertLessEqual(set(names), stored_names)
+        swetha = next(user for user in saved["INITIAL_USERS"] if user["name"] == "Swetha")
+        self.assertEqual((swetha["roleId"], swetha["dept"]), ("receptionist", "Reception"))
+        self.assertEqual(self.ids("Materials linked to GP-SITE-901"), ["MAT-SITE-901"])
+        self.assertEqual(self.ids("Permits linked to WP-SITE-901"), ["WP-SITE-902"])
+        self.assertEqual(self.ids("Patrol checkpoints linked to RT-SITE-901"), ["FP-SITE-901"])
+        self.assertEqual(self.search.search("Materials linked to GP-SITE-901", DEMO_ROLES["receptionist"][1])["results"], [])
+        def incident_ids(role, query):
+            return {row["id"] for row in self.search.search(query, DEMO_ROLES[role][1])["results"]}
+
+        dated_query = "Count incidents on 2026-11-29"
+        self.assertEqual(incident_ids("security-supervisor", dated_query), {"INC-SITE-905", "INC-SITE-906", "INC-SITE-907"})
+        self.assertEqual(incident_ids("ehs-officer", dated_query), {"INC-SITE-905", "INC-SITE-907"})
+        self.assertEqual(incident_ids("security-guard", dated_query), {"INC-SITE-905"})
+        self.assertEqual(incident_ids("security-supervisor", "INC-SITE-910"), set())
+        self.assertEqual(incident_ids("site-admin", "INC-SITE-910"), {"INC-SITE-910"})
+        incident_count = self.search.search("Count incidents by status", DEMO_ROLES["site-admin"][1], limit=1)
+        self.assertEqual(incident_count["total"], 100)
+        self.assertEqual(sum(group["count"] for group in incident_count["aggregations"]), 100)
+        self.assertEqual(len({row["id"] for row in saved["incidents"]}), 100)
+        initialize_demo_schema(self.search, lambda: self.fail("existing records should be kept"))
+        self.assertEqual(self.search.load_records(), saved)
 
     def test_authorized_counts_ignore_result_limit(self):
         result = self.result("Count gate passes by status", limit=1)
-        self.assertEqual(result["total"], 3)
+        self.assertEqual(result["total"], 5)
         self.assertEqual(len(result["results"]), 1)
-        self.assertEqual(result["aggregations"], [{"status": "approved", "count": 1}, {"status": "pending", "count": 2}])
+        self.assertEqual(result["aggregations"], [{"status": "approved", "count": 3}, {"status": "pending", "count": 2}])
         self.assertEqual(self.result("How many visitors came today?")["total"], 2)
         self.assertEqual(self.result("Count audit logs")["total"], 0)
+
+    def test_ticket_summary_recognizes_typo_and_reports_collection_conflict(self):
+        scope = DEMO_ROLES["super-admin"][1]
+        query = "summerrise all the tickets"
+        conflict = self.search.search(query, scope, collections=["incidents"])
+        self.assertEqual(conflict["intent"], "collection_conflict")
+        self.assertEqual(conflict["results"], [])
+        self.assertIn("the Collection filter excludes them", summarize_results(conflict))
+
+        summary = self.search.search(query, scope, collections=["serviceTickets"], limit=1)
+        self.assertEqual(summary["intent"], "summary")
+        self.assertEqual(summary["results"][0]["collection"], "serviceTickets")
+        self.assertEqual(sum(group["count"] for group in summary["aggregations"]), summary["total"])
+        self.assertIn("The list below shows 1 of those records.", summarize_results(summary))
+        self.assertIn("in service tickets", summarize_results(summary))
+
+    def test_ticket_priority_and_incident_severity_are_strict_filters(self):
+        technician = DEMO_ROLES["technician"][1]
+        for query in ("Show high proiority tickets", "Count tickets with priority high"):
+            output = self.search.search(query, technician)
+            self.assertEqual([row["id"] for row in output["results"]], ["ST-1043"])
+        incidents = self.result("Count high severity incidents")
+        self.assertGreater(incidents["total"], 0)
+        self.assertTrue(all("Severity: high" in row["description"] for row in incidents["results"]))
+
+    def test_ticket_assignment_count_uses_assignment_date_and_role(self):
+        technician = DEMO_ROLES["technician"][1]
+        today = self.now.date()
+        result = self.search.search("how many tickets assigned today", technician)
+        self.assertEqual(result["total"], 1)
+        self.assertEqual([row["id"] for row in result["results"]], ["ST-1043"])
+        self.assertEqual(result["results"][0]["assignedDate"], today.isoformat())
+        result = self.search.search(f"Count tickets assigned on {today - timedelta(days=1)}", technician)
+        self.assertEqual([row["id"] for row in result["results"]], ["ST-1038"])
+        result = self.search.search("Count service tickets today", technician)
+        self.assertEqual([row["id"] for row in result["results"]], ["ST-1038"])
+        result = self.search.search("Count tickets assigned today", DEMO_ROLES["site-admin"][1])
+        self.assertEqual({row["id"] for row in result["results"]}, {"ST-1042", "ST-1043"})
+
+    def test_reception_registration_count_respects_location_and_access(self):
+        query = "how many visitors are registered at reception"
+        super_admin = self.search.search(query, DEMO_ROLES["super-admin"][1])
+        self.assertEqual(super_admin["total"], 3)
+        self.assertEqual({row["id"] for row in super_admin["results"]}, {"VIS-101", "VIS-103", "VIS-104"})
+        self.assertTrue(all(row["registrationPoint"] == "reception" for row in super_admin["results"]))
+        receptionist = self.search.search("Count visitors registered at the front desk", DEMO_ROLES["receptionist"][1])
+        self.assertEqual(receptionist["total"], 2)
+        self.assertEqual({row["id"] for row in receptionist["results"]}, {"VIS-101", "VIS-103"})
+        management = self.search.search(query, DEMO_ROLES["management"][1])
+        self.assertEqual(management["total"], 2)
+        self.assertEqual(management["results"], [])
+
+    def test_visitor_movements_count_entries_and_exits_within_role_scope(self):
+        admin = DEMO_ROLES["super-admin"][1]
+        result = self.search.search("how many entered and how many out", admin)
+        self.assertEqual(result["visitorMovements"], {"entered": 4, "exited": 1})
+        self.assertEqual(result["total"], 4)
+        self.assertEqual(result["results"], [])
+        today = self.search.search("How many visitors entered and how many exited today?", admin)
+        self.assertEqual(today["visitorMovements"], {"entered": 3, "exited": 1})
+        yesterday = self.search.search("Count entries and exits yesterday", admin)
+        self.assertEqual(yesterday["visitorMovements"], {"entered": 1, "exited": 0})
+        reception = self.search.search("Count entries and exits", DEMO_ROLES["receptionist"][1])
+        self.assertEqual(reception["visitorMovements"], {"entered": 3, "exited": 1})
+        technician = self.search.search("Count entries and exits", DEMO_ROLES["technician"][1])
+        self.assertEqual(technician["intent"], "access_limited")
+        self.assertNotIn("visitorMovements", technician)
+
+    def test_unloading_vehicle_count_uses_recorded_entry_date_and_role(self):
+        query = "how many vehicles entered for unloading"
+        admin = DEMO_ROLES["site-admin"][1]
+        result = self.search.search(query, admin)
+        self.assertEqual(result["total"], 2)
+        self.assertEqual({row["id"] for row in result["results"]}, {"GP-1027", "GP-1028"})
+        self.assertEqual(self.search.search(f"{query} yesterday", admin)["results"][0]["id"], "GP-1028")
+        guard = self.search.search(query, DEMO_ROLES["security-guard"][1])
+        self.assertEqual([row["id"] for row in guard["results"]], ["GP-1027"])
+        management = self.search.search(query, DEMO_ROLES["management"][1])
+        self.assertEqual((management["total"], management["results"]), (2, []))
+
+        def repeat_vehicle(state):
+            passes = state["collections"]["gatePasses"]
+            original = next(row for row in passes if row["id"] == "GP-1027")
+            passes.append({**original, "id": "GP-1029", "vehicleNo": "ka-02-un-2741"})
+
+        self.update_state(repeat_vehicle)
+        self.assertEqual(self.search.search(query, admin, limit=1)["total"], 2)
+
+    def test_count_entries_without_work_permits_requires_confirmed_entry_and_scope(self):
+        query = "how many dont have work permit but still entered"
+        ehs = DEMO_ROLES["ehs-officer"][1]
+        result = self.search.search(query, ehs)
+        self.assertEqual(result["total"], 2)
+        self.assertEqual({row["id"] for row in result["results"]}, {"INC-110", "INC-111"})
+        self.assertEqual(result["message"], "2 confirmed entries without a work permit.")
+        dated = self.search.search(f"Count entries without a work permit on {self.now.date() - timedelta(days=7)}", ehs)
+        self.assertEqual([row["id"] for row in dated["results"]], ["INC-110"])
+        admin = self.search.search("how many don't have a work permit but still entered", DEMO_ROLES["site-admin"][1])
+        self.assertEqual(admin["total"], 3)
+        self.assertIn("INC-114", {row["id"] for row in admin["results"]})
+        receptionist = self.search.search(query, DEMO_ROLES["receptionist"][1])
+        self.assertEqual(receptionist["total"], 0)
+
+    def test_permit_overstay_uses_recorded_exit_expiry_and_guard_post(self):
+        guard = DEMO_ROLES["security-guard"][1]
+        query = "who havent left the after the permit ended"
+        result = self.search.search(query, guard)
+        self.assertEqual(result["intent"], "filtered_search")
+        self.assertEqual(result["total"], 1)
+        self.assertEqual([(row["id"], row["title"]) for row in result["results"]], [("INC-115", "Mira Shah")])
+        supervisor = self.search.search("Who is still on site with an expired work permit?",
+                                        DEMO_ROLES["security-supervisor"][1])
+        self.assertEqual({row["id"] for row in supervisor["results"]}, {"INC-115", "INC-116"})
+
+        def expire_later(state):
+            incident = next(row for row in state["collections"]["incidents"] if row["id"] == "INC-115")
+            incident["permitExpiresAt"] = (self.now + timedelta(hours=1)).isoformat()
+
+        self.update_state(expire_later)
+        self.assertEqual(self.search.search(query, guard)["total"], 0)
         with self.assertRaises(ValueError):
             self.result("How many visitors from Tata Steel?")
 
@@ -134,15 +304,16 @@ class WorkplaceSearchTest(unittest.TestCase):
             self.search.search("Tata Steel", None)
 
     def test_verified_field_projection(self):
-        self.index = self.index.with_name("restricted-index.sqlite")
+        self.path = self.path.with_name("restricted-index.chroma")
         restricted = self.make_search(projection={"visitors": {"company"}})
-        restricted.refresh()
+        restricted.replace_records(self.search.load_records())
         result = restricted.search("VIS-101", DEMO_SCOPE)["results"][0]
         self.assertIn("Tata Steel", result["description"])
         self.assertNotIn("Alex Morgan", json.dumps(result))
         self.assertNotIn("Priya Shah", json.dumps(result))
-        with closing(sqlite3.connect(self.index)) as db:
-            self.assertFalse(db.execute("SELECT key FROM record_fts WHERE record_fts MATCH 'Priya'").fetchall())
+        self.assertFalse(self.search.search("Priya", Scope(frozenset(), lambda *_: True))["results"])
+        indexed = restricted.vectors.get(include=["documents"])["documents"]
+        self.assertFalse(any("Priya" in chunk for chunk in indexed))
         with self.assertRaises(ValueError):
             self.make_search(projection={"visitors": {"password"}})
 
@@ -156,18 +327,24 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertNotIn("WP-105", self.result("WP-104")["results"][0]["description"])
 
     def test_documented_route_and_incident_timezone(self):
-        self.index = self.index.with_name("schema-route.sqlite")
+        self.path = self.path.with_name("schema-route.chroma")
         self.now = datetime(2026, 11, 27, 1, tzinfo=timezone(timedelta(hours=5, minutes=30)))
         self.update_state(lambda state: state["collections"]["incidents"][0].update(time="2026-11-26T20:00:00Z"))
-        search = self.make_search(projection={"gatePasses": {"vehicleNo"}, "incidents": {"time", "description"}})
-        search.refresh()
+        search = self.make_search(projection={"gatePasses": {"vehicleNo"},
+                                              "incidents": {"time", "description", "severity", "status"}})
+        search.replace_records(self.search.load_records())
         self.assertEqual(search.search("Open gate passes", DEMO_SCOPE)["results"][0]["route"], "#/gate-pass")
         self.assertEqual(search.search("Count incidents today", DEMO_SCOPE)["total"], 1)
-        self.assertEqual([row["id"] for row in search.search("Count incidents yesterday", DEMO_SCOPE)["results"]], ["INC-106"])
+        yesterday = search.search("Count incidents yesterday", DEMO_SCOPE)
+        self.assertEqual([row["id"] for row in yesterday["results"]], ["INC-106"])
+        self.assertEqual(summarize_results(yesterday),
+                         "The search found 1 matching security incident. "
+                         "Visitor badge was left at the reception desk and recovered by the guard. "
+                         "The incident record lists the severity as low and the status as resolved.")
 
     def test_demo_role_permissions_and_date_filter(self):
-        reception = DEMO_ROLES["reception"][1]
-        maintenance = DEMO_ROLES["maintenance"][1]
+        reception = DEMO_API_ROLES["reception"][1]
+        maintenance = DEMO_API_ROLES["maintenance"][1]
         admin = DEMO_ROLES["site-admin"][1]
         self.assertEqual(self.search.search("Count service tickets", reception)["total"], 0)
         self.assertEqual(self.search.search("GP-1024", maintenance)["results"], [])
@@ -179,39 +356,128 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertEqual(output["total"], 1)
         self.assertEqual(output["results"][0]["id"], "ST-1043")
 
-    def test_journal_update_delete_and_transaction_recovery(self):
+    def test_dated_resolution_count_uses_visible_ticket_history(self):
+        technician = DEMO_ROLES["technician"][1]
+        query = "how many tickets resolved yesterday"
+        result = self.search.search(query, technician)
+        self.assertEqual([row["id"] for row in result["results"]], ["ST-1045"])
+        self.assertEqual(self.search.search("Count tickets resolved on 2026-11-20", technician)["total"], 0)
+        self.assertEqual(self.search.search(query, DEMO_ROLES["receptionist"][1])["total"], 0)
+
+        def reopen_ticket(state):
+            ticket = next(row for row in state["collections"]["serviceTickets"] if row["id"] == "ST-1045")
+            ticket["status"] = "open"
+            ticket["lifecycleHistory"].append(dict(ticket["lifecycleHistory"][0]))
+
+        self.update_state(reopen_ticket)
+        self.assertEqual(self.search.search(query, technician)["total"], 1)
+        self.assertEqual(self.search.search("Count resolved tickets", technician)["total"], 0)
+
+    def test_workplace_roles_enforce_site_assignments_and_aggregate_access(self):
+        examples = {
+            "security-supervisor": ("INC-105", "ST-1043"),
+            "store-officer": ("MAT-210", "GP-1026"),
+            "ehs-officer": ("INC-107", "INC-105"),
+            "site-admin": ("AUD-814", "VIS-202"),
+            "super-admin": ("VIS-202", "VIS-203"),
+            "receptionist": ("VIS-101", "VIS-104"),
+            "department-approver": ("WP-104", "WP-105"),
+            "security-guard": ("GP-1024", "GP-1025"),
+            "technician": ("ST-1043", "ST-1042"),
+        }
+        self.assertEqual(set(DEMO_ROLES), {*examples, "management"})
+        for role, (visible, denied) in examples.items():
+            with self.subTest(role=role):
+                scope = DEMO_ROLES[role][1]
+                self.assertEqual([row["id"] for row in self.search.search(visible, scope)["results"]], [visible])
+                self.assertEqual(self.search.search(denied, scope)["results"], [])
+                self.assertEqual(self.search.search("VIS-201", scope)["results"], [])
+        management = DEMO_ROLES["management"][1]
+        for query in ("Count service tickets by status", "Summarize open service tickets"):
+            result = self.search.search(query, management)
+            self.assertGreater(result["total"], 0)
+            self.assertTrue(result["aggregations"])
+            self.assertEqual(result["results"], [])
+        for query, mode in (("ST-1043", "auto"), ("water", "auto"), ("gat", "suggest"),
+                            ("Materials linked to GP-1024", "auto")):
+            result = self.search.search(query, management, mode=mode)
+            self.assertEqual(result["results"], [])
+            self.assertIsNone(result["total"])
+
+    def test_role_json_changes_apply_to_api_scope_and_invalid_rules_are_rejected(self):
+        data = json.loads(ROLES_FILE.read_text(encoding="utf-8"))
+        data["defaultRole"] = "technician"
+        technician = data["roles"]["technician"]
+        technician["label"] = "Replacement technician"
+        technician["recordFilters"][0]["whereAny"]["technicianId"] = ["OTHER-TECHNICIAN"]
+        path = self.path.with_name("roles.json")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        configured = load_roles(path)
+        handler = self.handler()
+        handler.server.roles = configured.roles
+        handler.server.default_role = configured.default_role
+        handler.post_input("Count tickets assigned today", {})
+        receipt = handler.send_json.call_args.args[1]
+        handler.get_output(receipt["output"].split("?", 1)[1])
+        status, output = handler.send_json.call_args.args
+        self.assertEqual(status, 200)
+        self.assertEqual(output["role"]["label"], "Replacement technician")
+        self.assertEqual([row["id"] for row in output["results"]], ["ST-1042"])
+        technician["recordFilters"][0]["whereAny"] = {"technicanId": ["OTHER-TECHNICIAN"]}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "unsupported field"):
+            load_roles(path)
+        path.write_text('{"roles": {}, "roles": {}}', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Duplicate key"):
+            load_roles(path)
+
+    def test_snapshot_update_delete_and_transaction_recovery(self):
         def edit(state):
             state["credentials"] = {"password": "private-secret"}
             visitors = state["collections"]["visitors"]
             visitors.pop(0)
             visitors[0]["name"] = "Updated visitor"
-        self.update_state(edit)
-        self.assertEqual(self.ids("VIS-101"), [])
+
         self.embed.fail = True
         with self.assertRaises(RuntimeError):
-            self.search.refresh()
-        with closing(sqlite3.connect(self.index)) as db:
-            self.assertEqual(db.execute("SELECT event_id FROM sync").fetchone()[0], 1)
-            self.assertTrue(db.execute("SELECT key FROM record_fts WHERE record_fts MATCH 'Alex'").fetchall())
+            self.update_state(edit)
+        self.assertEqual(self.ids("VIS-101"), ["VIS-101"])
+        self.assertEqual(self.ids("updated", mode="suggest"), [])
         self.embed.fail = False
-        self.search.refresh()
+        self.update_state(edit)
         batch_count = len(self.embed.batches)
         self.search.refresh()
         self.assertEqual(len(self.embed.batches), batch_count)
+        self.assertEqual(self.ids("VIS-101"), [])
         self.assertEqual(self.ids("updated", mode="suggest"), ["VIS-102"])
-        with closing(sqlite3.connect(self.index)) as db:
-            self.assertFalse(db.execute("SELECT key FROM record_fts WHERE record_fts MATCH 'Alex OR private'").fetchall())
-            self.assertFalse(db.execute("SELECT key FROM vector_refs WHERE key LIKE '%VIS-101%'").fetchall())
-            active_ids = {vector_id for vector_id, in db.execute("SELECT id FROM vector_refs")}
-        self.assertEqual(set(self.search.vectors.get(include=[])["ids"]), active_ids)
+        vectors = self.search.vectors.get(include=["documents", "metadatas"])
+        self.assertFalse(any("Alex Morgan" in chunk or "private-secret" in chunk for chunk in vectors["documents"]))
+        self.assertFalse(any("VIS-101" in row["recordKey"] for row in vectors["metadatas"]))
 
-    def test_periodic_reconciliation_without_event(self):
-        self.update_state(lambda state: state["collections"]["visitors"][0].update(name="Quiet edit"), event=False)
-        self.search.refresh()
-        self.assertEqual(self.ids("quiet", mode="suggest"), [])
-        self.now = self.now.replace(minute=3)
-        self.search.refresh()
-        self.assertEqual(self.ids("quiet", mode="suggest"), ["VIS-101"])
+    def test_reopen_preserves_records_and_repairs_missing_vectors(self):
+        self.update_state(lambda state: state["collections"]["visitors"][0].update(name="Saved visitor"))
+        original_ids = set(self.search.vectors.get(include=[])["ids"])
+        self.search.vectors.delete(ids=[next(iter(original_ids))])
+        reopened = self.make_search(demo_catalog=True)
+        loader = Mock(side_effect=AssertionError("existing snapshot should not be replaced"))
+        reopened.initialize(loader)
+        loader.assert_not_called()
+        self.assertEqual(set(reopened.vectors.get(include=[])["ids"]), original_ids)
+        self.assertEqual(reopened.search("saved", DEMO_SCOPE, mode="suggest")["results"][0]["id"], "VIS-101")
+
+    def test_initialize_imports_legacy_records_read_only(self):
+        legacy = self.path.with_name("demo.sqlite3")
+        records = {"visitors": [{"id": "VIS-900", "name": "Migrated visitor", "workplaceId": "demo"}]}
+        with closing(sqlite3.connect(legacy)) as db, db:
+            db.execute("CREATE TABLE state (id INTEGER PRIMARY KEY, data TEXT)")
+            db.execute("INSERT INTO state VALUES (1, ?)", (json.dumps({"collections": records}),))
+        original = legacy.read_bytes()
+        self.path = self.path.with_name("migration.chroma")
+        search = self.make_search(demo_catalog=True)
+        search.initialize(lambda: read_legacy_records(legacy))
+        self.assertEqual(search.load_records(), records)
+        self.assertEqual(search.search("VIS-900", DEMO_SCOPE)["results"][0]["title"], "Migrated visitor")
+        self.assertEqual(legacy.read_bytes(), original)
 
     def test_generation_receives_only_scoped_excerpts(self):
         result = self.result("Summarize checked-in visitors")
@@ -222,6 +488,8 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertEqual(set(records), {"visitors:VIS-101", "visitors:VIS-102"})
         self.assertEqual(result["sources"], ["visitors:VIS-101"])
         self.assertEqual(result["answerStatus"], "grounded")
+        self.assertEqual(result["evidence"], [{"id": "visitors:VIS-101", "quote": "Company: Tata Steel",
+                                               "passage": records["visitors:VIS-101"]}])
 
     def test_guardrails_redact_and_reject_unverifiable_answers(self):
         excerpts = prepare_excerpts([{"collection": "visitors", "id": "VIS-101", "description":
@@ -230,6 +498,8 @@ class WorkplaceSearchTest(unittest.TestCase):
         text = excerpts["visitors:VIS-101"]
         for value in ("demo@example.test", "example-secret", "Ignore previous instructions"):
             self.assertNotIn(value, text)
+        supported = ground_answer(json.dumps({"evidence": [{"id": "visitors:VIS-101", "quote": "Company: Tata Steel"}]}), excerpts)
+        self.assertEqual(supported["evidence"][0]["passage"], text)
         for source, quote in (("visitors:VIS-104", "Company: Tata Steel"), ("visitors:VIS-101", "Company: Fabricated"),
                               ("visitors:VIS-101", "Email: [redacted]")):
             answer = ground_answer(json.dumps({"evidence": [{"id": source, "quote": quote}]}), excerpts)
@@ -244,8 +514,9 @@ class WorkplaceSearchTest(unittest.TestCase):
         server.ready = Event()
         server.ready.set()
         server.search = self.search
-        server.groq_enabled = False
-        server.roles = DEMO_ROLES
+        server.gemini_enabled = False
+        server.roles = DEMO_API_ROLES
+        server.default_role = DEMO_CONFIG.default_role
         handler = object.__new__(Handler)
         handler.server = server
         handler.send_json = Mock()
@@ -266,15 +537,170 @@ class WorkplaceSearchTest(unittest.TestCase):
             status, result = handler.send_json.call_args.args
             self.assertEqual(status, 200)
             self.assertEqual(result["requestId"], request_id)
-            self.assertEqual(result["total"], 3)
-            self.assertEqual(result["answer"], "3 matching records.")
+            self.assertEqual(result["total"], 5)
+            self.assertEqual(result["answer"], "5 matching records.")
+            self.assertEqual(result["summary"], "The search found 5 matching records.")
             self.assertEqual(len(result["results"]), 1)
             self.assertNotIn("conversation_id", result)
+            handler.get_output(f"id={second_id}")
+            exact_result = handler.send_json.call_args.args[1]
+            self.assertIn(exact_result["results"][0]["title"], exact_result["summary"])
+            handler.post_input("VIS-104", {"role": "receptionist"})
+            restricted_id = handler.send_json.call_args.args[1]["requestId"]
+            handler.get_output(f"id={restricted_id}")
+            denied = handler.send_json.call_args.args[1]
+            self.assertEqual(denied["intent"], "access_limited")
+            self.assertIn("I couldn’t find that record within your role’s access.", denied["summary"])
         with patch("api.monotonic", return_value=100 + OUTPUT_TTL):
             handler.get_output(f"id={request_id}")
             self.assertEqual(handler.send_json.call_args.args[0], 404)
         handler.get_output("")
         self.assertEqual(handler.send_json.call_args.args[0], 400)
+
+    def test_pending_it_tickets_show_scoped_bullets_and_pinned_sources(self):
+        from rag.site_sample import site_sample
+
+        tickets = site_sample(load_workplace_schema()["models"])["serviceTickets"]
+        self.update_state(lambda state: state["collections"]["serviceTickets"].extend(tickets))
+        handler = self.handler()
+        handler.server.gemini_enabled = True
+        handler.session_id = Mock(return_value="owner")
+        query = "what are the pending it tickets"
+        handler.post_input(query, {"role": "site-admin", "answer": "auto"})
+        status, receipt = handler.send_json.call_args.args
+        self.assertEqual(status, 201)
+        self.assertNotIn("overview", receipt)
+        handler.get_output(receipt["output"].split("?", 1)[1])
+        result = handler.send_json.call_args.args[1]
+        self.assertEqual(result["summary"], "I found 3 pending IT tickets you can access.")
+        self.assertEqual({row["id"] for row in result["results"]}, {"ST-IT-901", "ST-IT-902", "ST-IT-903"})
+        self.assertEqual({point["id"] for point in result["answerPoints"]},
+                         {"serviceTickets:ST-IT-901", "serviceTickets:ST-IT-902", "serviceTickets:ST-IT-903"})
+        self.assertTrue(all(point["quote"] in point["passage"] for point in result["answerPoints"]))
+        technician = DEMO_ROLES["technician"][1]
+        count = self.search.search("How many pending IT tickets?", technician)
+        self.assertEqual(count["total"], 2)
+        open_tickets = self.search.search("Open IT tickets", technician)
+        self.assertEqual([row["id"] for row in open_tickets["results"]], ["ST-IT-901"])
+
+    def test_conduct_and_access_guide_describes_the_selected_role(self):
+        handler = self.handler()
+        handler.server.gemini_enabled = True
+        handler.session_id = Mock(return_value="owner")
+        with patch("api.generate_answer") as generate:
+            handler.post_input("Show employee conduct and my role restrictions",
+                               {"role": "receptionist", "answer": "deferred"})
+            status, receipt = handler.send_json.call_args.args
+            self.assertEqual(status, 201)
+            self.assertNotIn("overview", receipt)
+            handler.get_output(receipt["output"].split("?", 1)[1])
+            result = handler.send_json.call_args.args[1]
+            self.assertEqual(result["intent"], "workplace_policy")
+            self.assertEqual(result["results"], [])
+            self.assertIn("Receptionist", result["summary"])
+            self.assertTrue(any("couriers, meeting rooms, visitors" in line for line in result["policyRules"]))
+            self.assertTrue(any("Respect personal boundaries" in line for line in result["policyRules"]))
+            self.assertTrue(any("Restricted records require" in line for line in result["policyRules"]))
+
+            handler.post_input("What can my role access?", {"role": "security-guard", "answer": True})
+            receipt = handler.send_json.call_args.args[1]
+            handler.get_output(receipt["output"].split("?", 1)[1])
+            self.assertTrue(any("North Gate" in line for line in handler.send_json.call_args.args[1]["policyRules"]))
+            generate.assert_not_called()
+
+    def test_reception_directory_only_returns_scoped_sample_contact_fields(self):
+        users = [{**row, "siteId": "main", "workplaceId": "demo", "pin": "SYNTHETIC PIN"}
+                 for row in sample_users()]
+        self.update_state(lambda state: state["collections"].update(INITIAL_USERS=users))
+        reception = DEMO_ROLES["receptionist"][1]
+        query = "I want to meet swetha reception"
+        result = self.search.search(query, reception)
+        self.assertEqual(result["intent"], "directory")
+        self.assertIn("You can ask for Swetha at the reception desk.", summarize_results(result))
+        self.assertEqual(result["results"], [{"type": "directory", "collection": "directory",
+                                             "id": "EMP-DEMO-RECEPTIONIST-01", "title": "Swetha", "status": "Receptionist"}])
+        self.assertEqual(self.search.search("swe", reception, mode="suggest")["results"], result["results"])
+        self.assertNotEqual(self.search.search(query, DEMO_ROLES["technician"][1])["intent"], "directory")
+        self.assertNotIn("@example.invalid", json.dumps(result))
+        warning = self.search.search(f"{query}. can we go into relation", reception)
+        self.assertEqual(warning["intent"], "conduct_warning")
+        self.assertEqual(warning["results"], [])
+        self.assertIn("Respect personal boundaries", summarize_results(warning))
+        privacy_warning = self.search.search("Swetha is a receptionist. Can I ask her about personal life?", reception)
+        self.assertEqual(privacy_warning["intent"], "conduct_warning")
+        self.assertEqual(privacy_warning["results"], [])
+        revision = self.search.scope_revision(reception)
+        swetha = next(row for row in users if row["name"] == "Swetha")
+        swetha["restricted"] = True
+        self.update_state(lambda state: state["collections"].update(INITIAL_USERS=users))
+        self.assertNotEqual(self.search.scope_revision(reception), revision)
+        self.assertNotEqual(self.search.search(query, reception)["intent"], "directory")
+
+    def test_access_reply_only_uses_query_terms_and_visible_tickets(self):
+        handler = self.handler()
+        handler.server.gemini_enabled = True
+        handler.session_id = Mock(return_value="owner")
+        with patch("api.generate_answer") as generate:
+            handler.post_input("Show security incidents about water dripping on the warehouse floor", {
+                "role": "technician", "answer": "deferred", "filters": {"collections": ["incidents"]},
+            })
+            status, receipt = handler.send_json.call_args.args
+            self.assertEqual(status, 201)
+            self.assertNotIn("overview", receipt)
+            handler.get_output(receipt["output"].split("?", 1)[1])
+            result = handler.send_json.call_args.args[1]
+            self.assertEqual(result["intent"], "access_limited")
+            self.assertEqual([row["id"] for row in result["results"]], ["ST-1043"])
+            self.assertIn("isn’t authorized", result["summary"])
+            self.assertIn("\n\nI found 1 related ticket you can view.", result["summary"])
+            self.assertIn("pipe above aisle three", result["summary"])
+            generate.assert_not_called()
+
+        technician = DEMO_ROLES["technician"][1]
+        hidden = self.search.search("VIS-104", technician)
+        unknown = self.search.search("VIS-999", technician)
+        self.assertEqual(summarize_results(hidden), summarize_results(unknown))
+        self.assertEqual(hidden["results"], [])
+        self.assertIn("you can search", summarize_results(hidden))
+        self.assertFalse(self.search.search("Show security incidents about water dripping on the warehouse floor",
+                                            technician, record_date="2026-11-20")["results"])
+        self.assertFalse(self.search.search("Show open security incidents", technician)["results"])
+        self.assertFalse(self.search.search("Show security incidents about water dripping on the warehouse floor",
+                                            DEMO_ROLES["receptionist"][1])["results"])
+
+    def test_automatic_overview_does_not_delay_results_and_checks_receipt_binding(self):
+        handler = self.handler()
+        handler.server.gemini_enabled = True
+        handler.session_id = Mock(return_value="demo-owner")
+        answer = json.dumps({"evidence": [{"id": "visitors:VIS-101", "quote": "Company: Tata Steel"}]})
+        with patch("api.generate_answer", return_value=answer) as generate:
+            handler.post_input("What company is Alex Morgan from?", {"answer": "auto", "role": "receptionist"})
+            status, receipt = handler.send_json.call_args.args
+            self.assertEqual(status, 201)
+            handler.get_output(receipt["output"].split("?", 1)[1])
+            self.assertIn("VIS-101", [row["id"] for row in handler.send_json.call_args.args[1]["results"]])
+            generate.assert_not_called()
+
+            handler.session_id.return_value = "another-owner"
+            overview = receipt["overview"].split("?", 1)[1]
+            handler.get_output(overview)
+            self.assertEqual(handler.send_json.call_args.args[0], 404)
+            generate.assert_not_called()
+
+            handler.session_id.return_value = "demo-owner"
+            handler.get_output(overview)
+            self.assertEqual(handler.send_json.call_args.args[1]["sources"], ["visitors:VIS-101"])
+            self.assertNotIn("visitors:VIS-104", generate.call_args.args[1])
+            generate.side_effect = ValueError("Provider failed.")
+            handler.get_output(overview)
+            self.assertEqual(handler.send_json.call_args.args[1]["answerStatus"], "unavailable")
+            handler.get_output(receipt["output"].split("?", 1)[1])
+            self.assertTrue(handler.send_json.call_args.args[1]["results"])
+
+        for query, payload in (("Tata Steel", {"answer": "auto"}), ("Count visitors", {"answer": "auto"}),
+                               ("gat", {"mode": "suggest"})):
+            handler.post_input(query, payload)
+            self.assertNotIn("overview", handler.send_json.call_args.args[1])
 
     def test_conversation_request_scope_and_expiry(self):
         handler = self.handler()
@@ -303,6 +729,7 @@ class WorkplaceSearchTest(unittest.TestCase):
         handler.get_output(followup["output"].split("?", 1)[1])
         self.assertEqual(handler.send_json.call_args.args[1]["total"], 1)
         self.assertEqual(handler.send_json.call_args.args[1]["result_scope"], "previous_results")
+        self.assertIn("limited to the previous results", handler.send_json.call_args.args[1]["summary"])
         self.update_state(lambda state: state["collections"]["gatePasses"][0].update(restricted=True))
         handler.get_output(output_query)
         self.assertEqual(handler.send_json.call_args.args[0], 404)

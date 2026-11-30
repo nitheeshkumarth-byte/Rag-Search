@@ -17,7 +17,10 @@
     <form id="search-form">
       <label for="query">Search query</label>
       <div class="search-row">
-        <input type="search" id="query" value="Pending gate passes" maxlength="300" required>
+        <div class="search-field">
+          <input type="search" id="query" value="Pending gate passes" maxlength="300" autocomplete="off" aria-controls="suggestions" required>
+          <ul id="suggestions" aria-label="Search suggestions" hidden></ul>
+        </div>
         <button class="primary" type="submit">Run search</button>
         <button id="new-conversation" type="button">New conversation</button>
       </div>
@@ -27,26 +30,45 @@
         <label>Record date<input id="record-date" type="date"></label>
         <label>Result limit<input id="limit" type="number" min="1" max="20" value="10" required></label>
         <label>Mode<select id="mode"><option value="auto">Automatic</option><option value="suggest">Suggestions</option></select></label>
-        <label>Answer<select id="answer"><option value="false">Results only</option><option value="true">Include answer</option></select></label>
+        <label>Answer<select id="answer"><option value="auto">Automatic overview</option><option value="false">Results only</option><option value="true">Include answer</option></select></label>
       </div>
       <p class="meta" id="role-scope"></p>
+      <button class="policy-button" id="workplace-rules" type="button">Conduct and access rules</button>
       <div class="examples" aria-label="Sample queries">
         <button type="button" data-query="GP-1024">Exact ID</button>
-        <button type="button" data-query="Something that cools the building is losing gas" data-collection="serviceTickets">Semantic match</button>
-        <button type="button" data-query="Tata Steel">Keyword match</button>
-        <button type="button" data-query="How many visitors came today?" data-answer="true">Count visitors</button>
-        <button type="button" data-query="Materials linked to GP-1024" data-collection="materials">Linked records</button>
+        <button type="button" data-query="Something that cools the building is losing gas" data-collection="serviceTickets" data-role="technician">Semantic match</button>
+        <button type="button" data-query="Tata Steel" data-role="ehs-officer">Keyword match</button>
+        <button type="button" data-query="How many visitors came today?" data-answer="true" data-role="receptionist">Count visitors</button>
+        <button type="button" data-query="Materials linked to GP-1024" data-collection="materials" data-role="store-officer">Linked records</button>
         <button type="button" data-query="gat" data-mode="suggest">Suggestions</button>
         <button type="button" data-query="VIS-104">Restricted record</button>
-        <button type="button" data-query="Water dripping in warehouse" data-collection="serviceTickets" data-date="__YESTERDAY__" data-role="maintenance">Dated maintenance issue</button>
-        <button type="button" data-query="Count incidents yesterday" data-collection="incidents" data-role="security">Yesterday’s incidents</button>
+        <button type="button" data-query="Water dripping in warehouse" data-collection="serviceTickets" data-date="__YESTERDAY__" data-role="technician">Dated maintenance issue</button>
+        <button type="button" data-query="How many tickets assigned today" data-role="technician">Tickets assigned today</button>
+        <button type="button" data-query="Count incidents yesterday" data-collection="incidents" data-role="security-supervisor">Yesterday’s incidents</button>
+        <button type="button" data-query="WP-104" data-role="department-approver">Assigned approval</button>
+        <button type="button" data-query="Count gate passes" data-role="security-guard">North Gate passes</button>
+        <button type="button" data-query="VIS-202" data-role="super-admin">Annex record</button>
+        <button type="button" data-query="Count service tickets by status" data-role="management">Management summary</button>
       </div>
     </form>
-    <section class="output" aria-labelledby="output-title">
-      <h2 id="output-title">Search results</h2>
+    <section class="output answer-surface" aria-label="Search results">
       <p id="status" role="status">Run the sample query to see results.</p>
-      <p id="generated" hidden></p>
-      <ul id="results"></ul>
+      <section id="answer-panel" aria-labelledby="answer-title" hidden>
+        <div class="answer-heading">
+          <h2 id="answer-title">Answer</h2>
+          <p id="source-count" hidden></p>
+        </div>
+        <p id="answer-text" aria-live="polite"></p>
+        <ul id="answer-points" hidden></ul>
+      </section>
+      <section id="pinned-panel" class="answer-records" aria-labelledby="pinned-title" hidden>
+        <h3 id="pinned-title">Pinned sources</h3>
+        <ul id="pinned-sources" class="record-list"></ul>
+      </section>
+      <section id="matching-panel" class="answer-records" aria-labelledby="matching-title" hidden>
+        <h3 id="matching-title">Matching records</h3>
+        <ul id="results" class="record-list"></ul>
+      </section>
       <details><summary>API request and response</summary><pre id="trace">Submit a query to inspect the JSON.</pre></details>
     </section>
   </main>

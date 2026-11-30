@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Workplace Search</title>
+  <link rel="stylesheet" href="/search.css">
+  <script defer src="/search.js"></script>
+</head>
+<body class="minimal-workplace-search">
+  <main class="simple-search">
+    <form id="search-form" role="search" aria-label="Workplace search">
+      <div class="search-field">
+        <input type="search" id="query" aria-label="Search query" placeholder="Search the workplace" maxlength="300" autocomplete="off" aria-controls="suggestions" required>
+        <ul id="suggestions" aria-label="Search suggestions" hidden></ul>
+      </div>
+      <button class="primary" type="submit">Search</button>
+      <label class="simple-role">Demo role<select id="role" aria-describedby="role-users"><!-- roles --></select></label>
+      <p id="role-users" hidden><span>Sample users</span> <span id="role-user-names"></span></p>
+      <button class="policy-button" id="workplace-rules" type="button">Conduct and access rules</button>
+    </form>
+    <section class="output answer-surface" aria-label="Search results" hidden>
+      <p id="status" role="status"></p>
+      <section id="answer-panel" aria-labelledby="answer-title" hidden>
+        <div class="answer-heading">
+          <h2 id="answer-title">Answer</h2>
+          <p id="source-count" hidden></p>
+        </div>
+        <p id="answer-text" aria-live="polite"></p>
+        <ul id="answer-points" hidden></ul>
+      </section>
+      <section id="pinned-panel" class="answer-records" aria-labelledby="pinned-title" hidden>
+        <h3 id="pinned-title">Pinned sources</h3>
+        <ul id="pinned-sources" class="record-list"></ul>
+      </section>
+      <section id="matching-panel" class="answer-records" aria-labelledby="matching-title" hidden>
+        <h3 id="matching-title">Matching records</h3>
+        <ul id="results" class="record-list"></ul>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

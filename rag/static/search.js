@@ -3,45 +3,73 @@ const query = document.querySelector('#query');
 const collection = document.querySelector('#collection');
 const role = document.querySelector('#role');
 const roleScope = document.querySelector('#role-scope');
+const roleUsers = document.querySelector('#role-users');
+const roleUserNames = document.querySelector('#role-user-names');
 const recordDate = document.querySelector('#record-date');
 const limit = document.querySelector('#limit');
 const mode = document.querySelector('#mode');
 const answer = document.querySelector('#answer');
 const status = document.querySelector('#status');
+const outputPanel = status.closest('.output');
+const answerPanel = document.querySelector('#answer-panel');
+const answerTitle = document.querySelector('#answer-title');
+const answerText = document.querySelector('#answer-text');
+const answerPoints = document.querySelector('#answer-points');
+const sourceCount = document.querySelector('#source-count');
+const pinnedPanel = document.querySelector('#pinned-panel');
+const pinnedSources = document.querySelector('#pinned-sources');
+const matchingPanel = document.querySelector('#matching-panel');
 const results = document.querySelector('#results');
-const generated = document.querySelector('#generated');
+const suggestions = document.querySelector('#suggestions');
 const trace = document.querySelector('#trace');
 const submit = form.querySelector('.primary');
 const reset = document.querySelector('#new-conversation');
+const availableRoles = new Set(Array.from(role?.options ?? [], option => option.value));
 let conversationId = null;
+let suggestionTimer;
+let suggestionRequest;
+let overviewRequest;
+
+for (const sample of document.querySelectorAll('.examples [data-role]')) {
+  sample.hidden = !availableRoles.has(sample.dataset.role);
+}
 
 function updateRoleScope() {
-  const allowed = new Set(role.selectedOptions[0].dataset.collections.split(' '));
+  if (roleUsers) {
+    const names = (role.selectedOptions[0]?.dataset.sampleUsers ?? '').split('|').filter(Boolean);
+    roleUserNames.textContent = new Intl.ListFormat('en').format(names);
+    roleUsers.hidden = names.length === 0;
+  }
+  if (!roleScope) return;
+  const { collections, aggregateOnly } = role.selectedOptions[0].dataset;
+  const allowed = new Set(collections.split(' ').filter(Boolean));
   for (const option of collection.options) {
     option.disabled = Boolean(option.value) && !allowed.has(option.value);
     option.hidden = option.disabled;
   }
   if (collection.selectedOptions[0]?.disabled) collection.value = '';
-  roleScope.textContent = `This demo role can search ${allowed.size} collections. The date filter matches the record’s registered date.`;
+  roleScope.textContent = aggregateOnly === 'true'
+    ? `This role can view counts and summaries for ${allowed.size} collections.`
+    : `This demo role can search ${allowed.size} collections. The date filter matches the record’s registered date.`;
 }
 
 function clearConversation(message) {
   conversationId = null;
-  results.replaceChildren();
-  generated.hidden = true;
+  closeSuggestions();
+  clearResults();
   status.textContent = message;
-  trace.textContent = 'Submit a query to inspect the JSON.';
+  if (trace) trace.textContent = 'Submit a query to inspect the JSON.';
 }
 
-reset.addEventListener('click', () => {
+reset?.addEventListener('click', () => {
   clearConversation('New conversation ready.');
   query.focus();
 });
-role.addEventListener('change', () => {
+role?.addEventListener('change', () => {
   updateRoleScope();
   clearConversation('Run a search with the selected demo role.');
 });
-updateRoleScope();
+if (role) updateRoleScope();
 
 async function readJson(path, options) {
   const response = await fetch(path, options);
@@ -54,70 +82,220 @@ async function readJson(path, options) {
   return body;
 }
 
-function showResults(output) {
-  const { results: records, total, answer: answerText, answerError, sources } = output;
-  status.textContent = Number.isInteger(total)
-    ? `${total} ${total === 1 ? 'match' : 'matches'} · ${records.length} shown`
-    : `${records.length} ${records.length === 1 ? 'result' : 'results'}`;
-  if (!records.length && !total) status.textContent = 'No matching records in the demo scope.';
-  if (output.result_scope === 'previous_results') status.textContent += ' · limited to previous results';
-  if (output.message) status.textContent = output.message;
-  if (answerText) {
-    generated.hidden = false;
-    generated.textContent = sources?.length ? `${answerText} Sources: ${sources.join(', ')}` : answerText;
-  } else if (answerError) {
-    generated.hidden = false;
-    generated.textContent = `Answer unavailable. ${answerError}`;
+async function search(payload, signal) {
+  const receipt = await readJson('/api/input', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal,
+  });
+  return { receipt, output: await readJson(receipt.output, { signal }) };
+}
+
+function selectedFilters() {
+  const filters = {};
+  if (collection?.value) filters.collections = [collection.value];
+  if (recordDate?.value) filters.date = recordDate.value;
+  return filters;
+}
+
+function closeSuggestions() {
+  clearTimeout(suggestionTimer);
+  suggestionRequest?.abort();
+  suggestions.replaceChildren();
+  suggestions.hidden = true;
+}
+
+query.addEventListener('input', () => {
+  closeSuggestions();
+  if (query.value.trim().length < 2 || submit.disabled) return;
+  suggestionTimer = setTimeout(async () => {
+    const controller = new AbortController();
+    suggestionRequest = controller;
+    try {
+      const { output } = await search({
+        query: query.value.trim(), role: role?.value || undefined, filters: selectedFilters(), mode: 'suggest', limit: 5,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      for (const record of output.results) {
+        const item = document.createElement('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = record.title;
+        button.dataset.query = record.type === 'record' ? record.id : record.title;
+        item.append(button);
+        suggestions.append(item);
+      }
+      suggestions.hidden = !suggestions.childElementCount;
+    } catch {
+      if (!controller.signal.aborted) closeSuggestions();
+    }
+  }, 280);
+});
+suggestions.addEventListener('click', event => {
+  const option = event.target.closest('button[data-query]');
+  if (!option) return;
+  query.value = option.dataset.query;
+  query.focus();
+  form.requestSubmit();
+});
+form.addEventListener('focusout', event => {
+  if (!event.relatedTarget?.closest('.search-field')) closeSuggestions();
+});
+form.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !suggestions.hidden) {
+    event.preventDefault();
+    query.focus();
+    closeSuggestions();
+  } else if (event.key === 'ArrowDown' && event.target === query && !suggestions.hidden) {
+    event.preventDefault();
+    suggestions.querySelector('button')?.focus();
+  }
+});
+collection?.addEventListener('change', closeSuggestions);
+recordDate?.addEventListener('change', closeSuggestions);
+
+function clearResults() {
+  overviewRequest?.abort();
+  outputPanel.classList.remove('conduct-warning');
+  answerTitle.textContent = 'Answer';
+  answerPanel.hidden = true;
+  answerPoints.replaceChildren();
+  answerPoints.hidden = true;
+  sourceCount.hidden = true;
+  pinnedPanel.hidden = true;
+  matchingPanel.hidden = true;
+  pinnedSources.replaceChildren();
+  results.replaceChildren();
+}
+
+async function loadOverview(path, output) {
+  const controller = new AbortController();
+  overviewRequest = controller;
+  status.textContent = '';
+  answerText.textContent = 'Preparing an answer…';
+  answerPanel.hidden = false;
+  let overview;
+  try {
+    overview = await readJson(path, { signal: controller.signal });
+  } catch {
+    // The local summary can still answer the query when the overview request fails.
+  }
+  if (!controller.signal.aborted) showResults(output, overview);
+}
+
+function renderRecord(record, evidence = []) {
+  const row = document.createElement('li');
+  row.id = `result-${record.collection}:${record.id}`;
+  const title = document.createElement('h4');
+  if (record.url) {
+    const link = document.createElement('a');
+    link.href = record.url;
+    link.textContent = record.title;
+    title.append(link);
+  } else {
+    title.textContent = record.title;
+  }
+  const metadata = document.createElement('p');
+  metadata.className = 'record-meta';
+  const collectionName = record.type === 'directory' ? 'Reception directory'
+    : record.collection.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  const assigned = record.assignedDate ? `Assigned ${record.assignedDate}` : '';
+  const registration = record.registrationPoint ? `Registration: ${record.registrationPoint}` : '';
+  metadata.textContent = [record.id, collectionName, record.status, record.route, assigned, registration].filter(Boolean).join(' · ');
+  row.append(title, metadata);
+  const full = evidence[0]?.passage || record.description;
+  if (full) {
+    const preview = document.createElement('p');
+    preview.className = 'record-preview';
+    const previewLabel = /^(?:Description|Fault description|Reason|Message):\s*/i;
+    const description = record.description?.split('\n').find(line => previewLabel.test(line));
+    const excerpt = evidence.map(item => item.quote).join(' ') || description?.replace(previewLabel, '') || full.split('\n')[0];
+    preview.textContent = excerpt.length > 220 ? `${excerpt.slice(0, 219).trimEnd()}…` : excerpt;
+    const disclosure = document.createElement('details');
+    const toggle = document.createElement('summary');
+    const passage = document.createElement('p');
+    toggle.textContent = evidence.length ? 'Full passage' : 'Record details';
+    passage.textContent = full;
+    disclosure.append(toggle, passage);
+    row.append(preview, disclosure);
+  }
+  return row;
+}
+
+function showResults({ results: records, summary, intent, answerPoints: localPoints, policyRules, aggregate_only, aggregations }, overview) {
+  status.textContent = '';
+  const warning = intent === 'conduct_warning';
+  outputPanel.classList.toggle('conduct-warning', warning);
+  answerTitle.textContent = warning ? 'Warning' : (intent === 'workplace_policy' ? 'Workplace rules' : 'Answer');
+  for (const rule of policyRules ?? []) {
+    const row = document.createElement('li');
+    row.textContent = rule;
+    answerPoints.append(row);
+  }
+  const evidence = overview?.answerStatus === 'grounded' ? overview.evidence ?? [] : localPoints ?? [];
+  const evidenceById = new Map();
+  for (const item of evidence) {
+    if (!evidenceById.has(item.id)) evidenceById.set(item.id, []);
+    evidenceById.get(item.id).push(item);
+    const point = item.quote.replace(/^(?:Description|Fault description|Reason|Message):\s*/i, '').replace(/\s+/g, ' ').trim();
+    if (!point || (!item.label && summary.includes(point))) continue;
+    const row = document.createElement('li');
+    if (item.label) {
+      const label = document.createElement('strong');
+      label.textContent = item.label;
+      row.append(label, ' — ');
+    }
+    row.append(/[.!?…]$/.test(point) ? point : `${point}.`);
+    answerPoints.append(row);
+  }
+  answerText.textContent = summary;
+  answerPoints.hidden = answerPoints.childElementCount === 0;
+  answerPanel.hidden = false;
+  if (aggregate_only) {
+    for (const group of aggregations || []) {
+      const row = document.createElement('li');
+      row.textContent = `${group.status}: ${group.count}`;
+      results.append(row);
+    }
   }
   for (const record of records) {
-    const row = document.createElement('li');
-    const title = document.createElement('h3');
-    const metadata = document.createElement('p');
-    if (record.url) {
-      const link = document.createElement('a');
-      link.href = record.url;
-      link.textContent = record.title;
-      title.append(link);
-    } else {
-      title.textContent = record.title;
-    }
-    metadata.className = 'meta';
-    metadata.textContent = [record.id, record.collection, record.status, record.route].filter(Boolean).join(' · ');
-    row.append(title, metadata);
-    if (record.description) {
-      const description = document.createElement('p');
-      description.textContent = record.description;
-      row.append(description);
-    }
-    results.append(row);
+    const cited = evidenceById.get(`${record.collection}:${record.id}`);
+    if (cited) pinnedSources.append(renderRecord(record, cited));
+    else results.append(renderRecord(record));
   }
+  const count = pinnedSources.childElementCount;
+  sourceCount.textContent = `${count} ${count === 1 ? 'source' : 'sources'}`;
+  sourceCount.hidden = count === 0;
+  pinnedPanel.hidden = count === 0;
+  matchingPanel.hidden = results.childElementCount === 0;
 }
 
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (submit.disabled) return;
-  const payload = { query: query.value.trim(), role: role.value, limit: limit.valueAsNumber, mode: mode.value, answer: answer.value === 'true' };
-  if (mode.value === 'auto') payload.conversation_id = conversationId;
-  if (collection.value || recordDate.value) payload.filters = {};
-  if (collection.value) payload.filters.collections = [collection.value];
-  if (recordDate.value) payload.filters.date = recordDate.value;
-  const request = `POST /api/input\n${JSON.stringify(payload, null, 2)}`;
-  trace.textContent = request;
+  closeSuggestions();
+  clearResults();
+  const answerMode = answer?.value ?? 'auto';
+  const payload = {
+    query: query.value.trim(), role: role?.value || undefined,
+    answer: answerMode === 'true' ? 'deferred' : answerMode === 'auto' ? 'auto' : false,
+  };
+  if (mode) {
+    Object.assign(payload, { limit: limit.valueAsNumber, mode: mode.value });
+    if (mode.value === 'auto') payload.conversation_id = conversationId;
+    if (mode.value === 'suggest') payload.answer = false;
+    payload.filters = selectedFilters();
+  }
+  if (trace) trace.textContent = `POST /api/input\n${JSON.stringify(payload, null, 2)}`;
+  outputPanel.hidden = false;
   status.textContent = 'Searching…';
   submit.disabled = true;
-  role.disabled = true;
-  reset.disabled = true;
-  results.replaceChildren();
-  generated.hidden = true;
+  if (role) role.disabled = true;
+  if (reset) reset.disabled = true;
   try {
-    const receipt = await readJson('/api/input', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
-    });
-    const outputPath = receipt.output;
-    const output = await readJson(outputPath);
+    const { receipt, output } = await search(payload);
     if (output.conversation_id) conversationId = output.conversation_id;
-    showResults(output);
-    trace.textContent = `${request}\n\n${JSON.stringify(receipt, null, 2)}\n\nGET ${outputPath}\n${JSON.stringify(output, null, 2)}`;
+    if (trace) trace.textContent += `\n\n${JSON.stringify(receipt, null, 2)}\n\nGET ${receipt.output}\n${JSON.stringify(output, null, 2)}`;
+    if (receipt.overview) void loadOverview(receipt.overview, output);
+    else showResults(output);
   } catch (error) {
     if (error.code === 'conversation_unavailable') {
       clearConversation('Conversation expired. Run the query again to start fresh.');
@@ -126,17 +304,29 @@ form.addEventListener('submit', async event => {
     }
   } finally {
     submit.disabled = false;
-    role.disabled = false;
-    reset.disabled = false;
+    if (role) role.disabled = false;
+    if (reset) reset.disabled = false;
   }
 });
 
-mode.addEventListener('change', () => {
+mode?.addEventListener('change', () => {
+  closeSuggestions();
   answer.disabled = mode.value === 'suggest';
   if (answer.disabled) answer.value = 'false';
+  else answer.value = 'auto';
 });
 
-document.querySelector('.examples').addEventListener('click', event => {
+document.querySelector('#workplace-rules').addEventListener('click', () => {
+  if (submit.disabled) return;
+  if (mode) {
+    mode.value = 'auto';
+    answer.disabled = false;
+  }
+  query.value = 'Show employee conduct and my role restrictions';
+  form.requestSubmit();
+});
+
+document.querySelector('.examples')?.addEventListener('click', event => {
   const sample = event.target.closest('button[data-query]');
   if (!sample || submit.disabled) return;
   if (sample.dataset.role && role.value !== sample.dataset.role) {
@@ -150,6 +340,6 @@ document.querySelector('.examples').addEventListener('click', event => {
   limit.value = '10';
   mode.value = sample.dataset.mode || 'auto';
   answer.disabled = mode.value === 'suggest';
-  answer.value = sample.dataset.answer || 'false';
+  answer.value = sample.dataset.answer || (answer.disabled ? 'false' : 'auto');
   form.requestSubmit();
 });

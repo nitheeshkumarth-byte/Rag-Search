@@ -1,26 +1,11 @@
 """Synthetic records for exploring global search without a Workplace deployment."""
 
-from contextlib import closing
 from datetime import date, timedelta
-import json
-import sqlite3
 
-from .schema_registry import COLLECTIONS, WORKPLACE_COLLECTIONS
-from .search import Scope
+from .schema_registry import COLLECTIONS
 
 
-DEMO_SCOPE = Scope(WORKPLACE_COLLECTIONS - {"auditLogs", "customRoles"}, lambda _collection, row: row.get("restricted") is not True)
-DEMO_ROLES = {
-    "operator": ("Demo operator", DEMO_SCOPE),
-    "reception": ("Reception", Scope(frozenset({"visitors", "rooms", "couriers"}), DEMO_SCOPE.permits_record)),
-    "maintenance": ("Maintenance", Scope(frozenset({"serviceTickets", "materials", "permits"}), DEMO_SCOPE.permits_record)),
-    "security": ("Security", Scope(frozenset({"visitors", "gatePasses", "routes", "facilityPoints", "zoneTimings",
-                                              "incidents", "patrolAlerts", "sosAlerts", "shiftHandovers"}), DEMO_SCOPE.permits_record)),
-    "site-admin": ("Site admin", Scope(WORKPLACE_COLLECTIONS, lambda _collection, _row: True)),
-}
-
-
-def seed_global_demo(path, today=None):
+def demo_records(today=None):
     today = today or date.today()
     yesterday = (today - timedelta(days=1)).isoformat()
     two_days_ago = (today - timedelta(days=2)).isoformat()
@@ -28,17 +13,31 @@ def seed_global_demo(path, today=None):
     collections = {
         "visitors": [
             {"id": "VIS-101", "name": "Alex Morgan", "company": "Tata Steel", "host": "Priya Shah",
-             "status": "checked-in", "visitDate": today.isoformat(), "meeting": "Vendor discussion", "isOverstay": True},
-            {"id": "VIS-102", "name": "Jordan Patel", "company": "Northstar Logistics", "status": "checked-in", "isOverstay": False},
-            {"id": "VIS-103", "name": "Sam Bell", "company": "Highfield Systems", "status": "checked-out", "visitDate": yesterday},
-            {"id": "VIS-104", "name": "Restricted Visitor", "status": "checked-in", "restricted": True},
-            {"id": "VIS-201", "name": "Other Workplace Visitor", "status": "checked-in", "workplaceId": "other-demo"},
+             "status": "checked-in", "visitDate": today.isoformat(), "meeting": "Vendor discussion", "isOverstay": True,
+             "registrationPoint": "reception", "entryRecordedAt": f"{today}T00:00:00"},
+            {"id": "VIS-102", "name": "Jordan Patel", "company": "Northstar Logistics", "status": "checked-in",
+             "isOverstay": False, "registrationPoint": "online", "entryRecordedAt": f"{today}T00:00:00"},
+            {"id": "VIS-103", "name": "Sam Bell", "company": "Highfield Systems", "status": "checked-out",
+             "visitDate": yesterday, "registrationPoint": "reception",
+             "entryRecordedAt": f"{yesterday}T16:00:00", "exitRecordedAt": f"{today}T00:00:00"},
+            {"id": "VIS-104", "name": "Restricted Visitor", "status": "checked-in", "restricted": True,
+             "registrationPoint": "reception", "entryRecordedAt": f"{today}T00:00:00"},
+            {"id": "VIS-201", "name": "Other Workplace Visitor", "status": "checked-in",
+             "workplaceId": "other-demo", "registrationPoint": "reception",
+             "entryRecordedAt": f"{yesterday}T15:00:00", "exitRecordedAt": f"{today}T00:00:00"},
         ],
         "gatePasses": [
             {"id": "GP-1024", "type": "Vehicle pass", "status": "pending", "vehicleNo": "KA 04 AB 1234",
-             "linkedMovementId": "MAT-210", "isOverdue": True},
+             "linkedMovementId": "MAT-210", "isOverdue": True, "entryPurpose": "unloading"},
             {"id": "GP-1025", "type": "Facility pass", "status": "pending", "linkedMovementId": "MAT-211"},
-            {"id": "GP-1026", "type": "Vendor pass", "status": "approved"},
+            {"id": "GP-1026", "type": "Vendor pass", "status": "approved", "vehicleNo": "KA 05 VL 3010",
+             "entryPurpose": "loading", "entryRecordedAt": f"{yesterday}T08:00:00"},
+            {"id": "GP-1027", "name": "North Gate unloading delivery", "type": "Vehicle pass",
+             "status": "approved", "vehicleNo": "KA 02 UN 2741", "postId": "north-gate",
+             "materialTransit": True, "entryPurpose": "unloading", "entryRecordedAt": f"{today}T00:00:00"},
+            {"id": "GP-1028", "name": "South Gate unloading delivery", "type": "Vehicle pass",
+             "status": "approved", "vehicleNo": "KA 02 UN 2742", "postId": "south-gate",
+             "materialTransit": True, "entryPurpose": "unloading", "entryRecordedAt": f"{yesterday}T08:00:00"},
         ],
         "materials": [
             {"id": "MAT-210", "description": "Stainless steel fittings", "qty": 24, "vehiclePassId": "GP-1024", "status": "pending"},
@@ -86,6 +85,76 @@ def seed_global_demo(path, today=None):
         "customRoles": [{"id": "ROLE-901", "name": "Demo supervisor"}],
         "auditLogs": [{"id": "AUD-814", "action": "Update", "module": "gatePasses"}],
     }
+    collections["visitors"].extend([
+        {"id": "VIS-202", "name": "Annex scheduled visitor", "status": "expected", "siteId": "annex"},
+        {"id": "VIS-203", "name": "Unassigned site visitor", "status": "expected", "siteId": "remote"},
+    ])
+    collections["permits"].append(
+        {"id": "WP-106", "type": "Confined space", "location": "Pump station", "status": "pending",
+         "approvalDepartment": "Facilities", "technicianId": "DEMO-TECHNICIAN"}
+    )
+    collections["incidents"].append(
+        {"id": "INC-109", "description": "A chemical drum was missing its secondary containment tray.",
+         "type": "Safety event", "severity": "medium", "location": "Chemical store", "status": "open", "time": last_week}
+    )
+    collections["incidents"].extend([
+        {"id": "INC-110", "description": "A contractor entered the pump station without a work permit.",
+         "type": "Safety event", "severity": "high", "location": "Pump station", "time": last_week,
+         "entryOutcome": "entered", "workPermitStatus": "missing", "status": "open"},
+        {"id": "INC-111", "description": "A work crew entered the boiler room without a work permit.",
+         "type": "Safety event", "severity": "high", "location": "Boiler room", "time": two_days_ago,
+         "entryOutcome": "entered", "workPermitStatus": "missing", "status": "open"},
+        {"id": "INC-112", "description": "A contractor without a work permit was stopped before entering the workshop.",
+         "type": "Safety event", "severity": "medium", "location": "Workshop", "time": last_week,
+         "entryOutcome": "blocked", "workPermitStatus": "missing", "status": "resolved"},
+        {"id": "INC-113", "description": "An entry was recorded while the work permit status was awaiting verification.",
+         "type": "Safety event", "severity": "medium", "location": "Utility room", "time": last_week,
+         "entryOutcome": "entered", "workPermitStatus": "unknown", "status": "open"},
+        {"id": "INC-114", "description": "A restricted report confirmed entry into a service area without a work permit.",
+         "type": "Safety event", "severity": "high", "location": "Service area", "time": last_week,
+         "entryOutcome": "entered", "workPermitStatus": "missing", "status": "open", "restricted": True},
+        {"id": "INC-115", "description": "Permit and exit reconciliation for a North Gate entrant.",
+         "type": "Safety event", "severity": "medium", "location": "North Gate", "time": two_days_ago,
+         "personName": "Mira Shah", "postId": "north-gate", "status": "open",
+         "entryRecordedAt": f"{two_days_ago}T08:00:00", "permitExpiresAt": f"{two_days_ago}T17:00:00",
+         "exitRecordedAt": None},
+        {"id": "INC-116", "description": "Permit and exit reconciliation for a South Gate entrant.",
+         "type": "Safety event", "severity": "medium", "location": "South Gate", "time": two_days_ago,
+         "personName": "Rohan Mehta", "postId": "south-gate", "status": "open",
+         "entryRecordedAt": f"{two_days_ago}T08:30:00", "permitExpiresAt": f"{two_days_ago}T17:00:00",
+         "exitRecordedAt": None},
+        {"id": "INC-117", "description": "A North Gate entrant has a recorded exit after permit expiry.",
+         "type": "Safety event", "severity": "low", "location": "North Gate", "time": two_days_ago,
+         "personName": "Nila Das", "postId": "north-gate", "status": "resolved",
+         "entryRecordedAt": f"{two_days_ago}T09:00:00", "permitExpiresAt": f"{two_days_ago}T17:00:00",
+         "exitRecordedAt": f"{two_days_ago}T17:20:00"},
+    ])
+    collections["patrolAlerts"].append(
+        {"id": "PA-101", "type": "South fence inspection", "severity": "low", "status": "open", "postId": "south-gate"}
+    )
+    collections["serviceTickets"].append(
+        {"id": "ST-1046", "title": "Workshop eyewash inspection", "faultDescription": "Replace the expired inspection tag.",
+         "status": "open", "created": last_week, "technicianId": "DEMO-TECHNICIAN"}
+    )
+    access_samples = {
+        "VIS-101": {"postId": "north-gate"}, "VIS-102": {"postId": "south-gate"},
+        "GP-1024": {"postId": "north-gate", "materialTransit": True, "approvalDepartment": "Facilities"},
+        "GP-1025": {"postId": "south-gate", "materialTransit": True, "approvalDepartment": "Logistics"},
+        "GP-1026": {"postId": "north-gate"},
+        "MAT-210": {"technicianId": "DEMO-TECHNICIAN", "approvalDepartment": "Facilities"},
+        "WP-104": {"technicianId": "DEMO-TECHNICIAN", "approverId": "DEMO-APPROVER"},
+        "WP-105": {"technicianId": "OTHER-TECHNICIAN", "approvalDepartment": "Utilities"},
+        "RT-102": {"postId": "north-gate"}, "FP-58": {"postId": "north-gate"},
+        "PA-100": {"postId": "north-gate"}, "INC-105": {"postId": "north-gate"},
+        "INC-107": {"postId": "south-gate"}, "SH-101": {"postId": "north-gate"},
+        "ST-1042": {"technicianId": "OTHER-TECHNICIAN", "assignedAt": today.isoformat()},
+        "ST-1038": {"technicianId": "DEMO-TECHNICIAN", "assignedAt": yesterday},
+        "ST-1043": {"technicianId": "DEMO-TECHNICIAN", "assignedAt": today.isoformat()},
+        "ST-1045": {"technicianId": "DEMO-TECHNICIAN",
+                    "lifecycleHistory": [{"stage": "resolved", "time": f"{yesterday}T15:30:00",
+                                          "by": "Demo Technician", "notes": "Replaced the sign battery."}]},
+        "ST-1046": {"assignedAt": last_week},
+    }
     examples = {
         "visitors": {"vehicleNo": "KA 03 EF 1200", "workOrder": "WO-901"},
         "gatePasses": {"company": "Northstar Logistics", "createdAt": today.isoformat(),
@@ -111,10 +180,8 @@ def seed_global_demo(path, today=None):
     for key, rows in collections.items():
         for row in rows:
             row.setdefault("workplaceId", "demo")
+            row.setdefault("siteId", "main")
+            row.update(access_samples.get(row["id"], {}))
             if dates := COLLECTIONS[key].dates:
                 row.setdefault(dates[0], today.isoformat())
-    with closing(sqlite3.connect(path)) as db, db:
-        db.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER PRIMARY KEY, data TEXT NOT NULL)")
-        db.execute("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, occurred_at TEXT, collection TEXT, changes TEXT)")
-        db.execute("INSERT OR REPLACE INTO state VALUES (1, ?)", (json.dumps({"collections": collections}),))
-        db.execute("INSERT INTO events (occurred_at, collection, changes) VALUES (?, ?, ?)", (today.isoformat(), "visitors", "[]"))
+    return collections

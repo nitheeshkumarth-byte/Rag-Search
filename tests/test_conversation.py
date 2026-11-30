@@ -77,18 +77,22 @@ class ConversationTest(unittest.TestCase):
     def test_provider_cache_telemetry_does_not_change_answer(self):
         calls = []
         for cache in (None, 0, 64):
-            payload = {"choices": [{"message": {"content": '{"evidence":[]}'}}]}
+            payload = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"evidence":[]}'}]}}]}
             if cache is not None:
-                payload["usage"] = {"prompt_tokens_details": {"cached_tokens": cache}}
+                payload["usageMetadata"] = {"cachedContentTokenCount": cache}
 
             def response(request, **kwargs):
-                calls.append(json.loads(request.data)["messages"][0])
+                calls.append(json.loads(request.data))
+                self.assertEqual(request.get_header("X-goog-api-key"), "test")
+                self.assertIn("gemini-3.5-flash-lite:generateContent", request.full_url)
                 return BytesIO(json.dumps(payload).encode())
 
-            with patch.dict("os.environ", {"GROQ_API_KEY": "test"}), patch("rag.generate.urlopen", response), patch("rag.generate.LOGGER.debug") as log:
-                self.assertEqual(generate_answer("question", {"record": "evidence"}), '{"evidence":[]}')
+            with patch.dict("os.environ", {"GEMINI_API_KEY": "test"}, clear=True), patch("rag.generate.urlopen", response), patch("rag.generate.LOGGER.debug") as log:
+                self.assertEqual(generate_answer("question from cook@example.com", {"record": "evidence"}), '{"evidence":[]}')
                 if cache is None:
                     log.assert_not_called()
                 else:
-                    log.assert_called_once_with("Groq reported %d cached prompt tokens", cache)
+                    log.assert_called_once_with("Gemini reported %d cached prompt tokens", cache)
         self.assertEqual(calls, [calls[0]] * 3)
+        self.assertIn("[redacted]", calls[0]["contents"][0]["parts"][0]["text"])
+        self.assertNotIn("cook@example.com", calls[0]["contents"][0]["parts"][0]["text"])

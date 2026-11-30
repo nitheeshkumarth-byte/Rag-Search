@@ -1,28 +1,45 @@
-"""Read-only Workplace ingestion and permission-scoped hybrid retrieval."""
+"""Chroma-backed Workplace ingestion and permission-scoped hybrid retrieval."""
 
-from collections import defaultdict
-from contextlib import closing
+from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
+from difflib import get_close_matches
 from hashlib import sha256
+from math import log1p
 from pathlib import Path
 import json
 import re
-import sqlite3
-from threading import Lock
+from threading import Lock, RLock
 from typing import Callable
 
 import chromadb
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 from tokenizers import Tokenizer
 
-from .query import normalize, plan_query, words
-from .schema_registry import COLLECTIONS, DEMO_GUIDES, IDENTIFIERS, MODULE_ROUTES, RELATIONSHIPS, STATUS_FIELDS, WORKPLACE_COLLECTIONS
+from .query import ALIASES, PENDING_TICKET_STATUSES, Plan, normalize, plan_query, words
+from .schema_registry import (COLLECTIONS, DEMO_GUIDES, FILTER_ONLY_FIELDS, IDENTIFIERS, MODULE_ROUTES,
+                              RELATIONSHIPS, STATUS_FIELDS, WORKPLACE_COLLECTIONS)
+from .site_sample import sample_users
 
 
 INTERNAL_LINKS = {"workerId", "facilityPassId", "vehiclePassId", "linkedMovementId", "routeId"}
 NESTED_LINKS = {"checkpointsList": "tagCode", "conflictsDetected": "conflictPermitId"}
 RECORD_ID = re.compile(r"(?<!\w)[\w]+(?:[-/][\w]+)+(?!\w)")
+RECEPTION_SAMPLE_IDS = frozenset(row["id"] for row in sample_users() if row["roleId"] == "receptionist")
+PEOPLE_QUERY = re.compile(r"\b(?:meet|find|contact|speak (?:to|with)|talk (?:to|with)|who is|where is|look up)\b")
+PERSONAL_ADVANCE = re.compile(
+    r"\b(?:(?:can|could|should|may) (?:we|i)|i want to|how (?:can|do) i) "
+    r"(?:go into (?:a )?relation(?:ship)?|(?:get into|start|have) a romantic relationship"
+    r"|go on a date with|date (?:her|him|them)"
+    r"|ask (?:her|him|them) (?:out|about (?:(?:her|his|their) )?personal life))\b"
+)
+RELATED_TICKET_IGNORED = frozenset(word for alias, _ in ALIASES for word in words(alias)) | frozenset(
+    "about access answer anyone assigned can could data details find from give have help here information linked "
+    "closed currently latest looking many matching missing only open pending please priority recent related resolved "
+    "results restricted search severity should show status "
+    "summarise summarize tell that them there these they those today view want what when where which with would "
+    "yesterday your".split()
+)
 
 
 def scalar(value):
@@ -35,6 +52,8 @@ class Scope:
 
     collections: frozenset[str]
     permits_record: Callable[[str, dict], bool]
+    aggregate_only: bool = False
+    access_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,8 +73,15 @@ class Document:
         return f"{COLLECTIONS[self.collection].label}\n{self.title}\n{self.id}\n{self.description}"
 
     def result(self, score=None):
-        return {"type": "record", "id": self.id, "collection": self.collection, "title": self.title,
-                "description": self.description, "status": self.status, "score": score}
+        result = {"type": "record", "id": self.id, "collection": self.collection, "title": self.title,
+                  "description": self.description, "status": self.status, "score": score}
+        if assigned_date := self.attrs.get("assignedDate"):
+            result["assignedDate"] = assigned_date
+        if registration_point := self.attrs.get("registrationPoint"):
+            result["registrationPoint"] = registration_point
+        if person_name := self.attrs.get("permitOverstayPerson"):
+            result["title"] = person_name
+        return result
 
 
 def field_label(name):
@@ -75,6 +101,16 @@ def calendar_date(value, now):
         return stamp.astimezone(now.tzinfo).date() if stamp.tzinfo else stamp.date()
 
 
+def recorded_timestamp(value, now):
+    if not isinstance(value, str) or len(value) <= 10:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=now.tzinfo)
+
+
 def serialize(collection, row, projection, now):
     spec = COLLECTIONS[collection]
     record_id = row.get("id")
@@ -90,9 +126,55 @@ def serialize(collection, row, projection, now):
     title = next((str(safe_fields[name]).strip() for name in ("title", "name", "passType", "type")
                   if safe_fields.get(name)), f"{spec.label} {record_id}")
     attrs = {"date": day, "status": normalize(status)}
+    if collection == "serviceTickets":
+        attrs["ticketPending"] = str(int(attrs["status"] in PENDING_TICKET_STATUSES))
+        if "category" in safe_fields:
+            category = normalize(safe_fields["category"])
+            attrs["category"] = "it" if category in {"it", "i t", "it support", "information technology"} else category
+    if collection == "serviceTickets" and "assignedAt" in projection:
+        if assigned := calendar_date(row.get("assignedAt"), now):
+            attrs.update(assignedDate=assigned.isoformat(), hasAssignmentDate="1")
+    if collection == "serviceTickets" and "lifecycleHistory" in projection:
+        events = row.get("lifecycleHistory")
+        if isinstance(events, list):
+            attrs["resolvedDate"] = sorted({
+                resolved_day.isoformat() for event in events
+                if isinstance(event, dict) and normalize(event.get("stage", "")) == "resolved"
+                and (resolved_day := calendar_date(event.get("time"), now)) is not None and resolved_day <= now.date()
+            })
+    if collection == "visitors" and "registrationPoint" in projection:
+        if isinstance(registration_point := row.get("registrationPoint"), str):
+            attrs["registrationPoint"] = normalize(registration_point)
+    if collection == "visitors":
+        as_of = now if now.tzinfo else now.astimezone()
+        for field in ("entryRecordedAt", "exitRecordedAt"):
+            stamp = recorded_timestamp(row.get(field), as_of) if field in projection else None
+            if stamp is not None and stamp <= as_of:
+                attrs[field] = stamp.astimezone(as_of.tzinfo).date().isoformat()
+    if (collection == "gatePasses" and {"entryPurpose", "entryRecordedAt", "vehicleNo"} <= projection
+            and normalize(row.get("entryPurpose", "")) == "unloading" and isinstance(row.get("vehicleNo"), str)):
+        as_of = now if now.tzinfo else now.astimezone()
+        stamp = recorded_timestamp(row.get("entryRecordedAt"), as_of)
+        plate = "".join(words(row["vehicleNo"]))
+        if plate and stamp is not None and stamp <= as_of:
+            attrs.update(unloadingVehicle=plate, vehicleEntryDate=stamp.astimezone(as_of.tzinfo).date().isoformat())
+    if (collection == "incidents" and {"entryOutcome", "workPermitStatus"} <= projection
+            and row.get("entryOutcome") == "entered" and row.get("workPermitStatus") == "missing"):
+        attrs["enteredWithoutWorkPermit"] = "1"
+    if (collection == "incidents" and {"entryRecordedAt", "exitRecordedAt", "permitExpiresAt"} <= projection
+            and "exitRecordedAt" in row and row["exitRecordedAt"] is None):
+        as_of = now if now.tzinfo else now.astimezone()
+        entered = recorded_timestamp(row.get("entryRecordedAt"), as_of)
+        expires = recorded_timestamp(row.get("permitExpiresAt"), as_of)
+        if entered is not None and expires is not None and entered <= expires < as_of:
+            attrs["noExitAfterPermitExpiry"] = "1"
+            if "personName" in projection and isinstance(row.get("personName"), str):
+                attrs["permitOverstayPerson"] = row["personName"].strip()
     for name, value in safe_fields.items():
         if isinstance(value, bool):
             attrs[name] = str(int(value))
+        elif name in {"priority", "severity"}:
+            attrs[name] = normalize(value)
     if collection == "contractors":
         expiries = [calendar_date(safe_fields.get(field), now) for field in ("inductionExpiry", "medicalExpiry")]
         attrs["documentsExpired"] = str(int(any(expiry is not None and expiry < now.date() for expiry in expiries)))
@@ -132,21 +214,21 @@ class MiniLM:
 
 
 class WorkplaceSearch:
-    def __init__(self, source: Path, index: Path, *, workplace_field, workplace_id, embedder,
+    def __init__(self, path: Path, *, workplace_field, workplace_id, embedder,
                  projection=None, now=lambda: datetime.now().astimezone(), demo_catalog=False, vector_client=None):
-        if not workplace_field or not workplace_id or source.resolve() == index.resolve():
-            raise ValueError("A separate index and explicit workplace scope are required")
-        self.source = source
-        self.index = index
+        if not workplace_field or not workplace_id:
+            raise ValueError("An explicit workplace scope is required")
+        self.path = path
         self.workplace_field = workplace_field
         self.workplace_id = workplace_id
         self.embed = embedder
         self.now = now
         self.demo_catalog = demo_catalog
-        self.sync_lock = Lock()
-        self.vectors_checked = False
+        self.lock = RLock()
         allowed = {key: frozenset((*spec.fields, *spec.dates)) | ({STATUS_FIELDS[key]} if key in STATUS_FIELDS else set())
                    for key, spec in COLLECTIONS.items()}
+        for key, fields in FILTER_ONLY_FIELDS.items():
+            allowed[key] |= fields
         if projection is None:
             if not demo_catalog:
                 raise ValueError("Live indexes require a verified field projection")
@@ -155,38 +237,29 @@ class WorkplaceSearch:
             self.projection = {key: frozenset(fields) for key, fields in projection.items()}
             if any(key not in allowed or not fields <= allowed[key] for key, fields in self.projection.items()):
                 raise ValueError("Unsupported collection or field in search projection")
-        identity = json.dumps([str(source.resolve()), workplace_field, workplace_id,
-                               {key: sorted(fields) for key, fields in self.projection.items()}], sort_keys=True)
-        with closing(sqlite3.connect(index)) as db, db:
-            db.execute("PRAGMA journal_mode = WAL")
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS records (key TEXT PRIMARY KEY, text TEXT NOT NULL);
-                CREATE VIRTUAL TABLE IF NOT EXISTS record_fts USING fts5(key UNINDEXED, title, content);
-                CREATE TABLE IF NOT EXISTS vector_refs (key TEXT NOT NULL, id TEXT PRIMARY KEY);
-                CREATE INDEX IF NOT EXISTS vector_refs_key ON vector_refs(key);
-                CREATE TABLE IF NOT EXISTS sync (id INTEGER PRIMARY KEY CHECK(id = 1),
-                    event_id INTEGER, last_sync TEXT NOT NULL, last_full TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS index_owner (id INTEGER PRIMARY KEY CHECK(id = 1), identity TEXT NOT NULL);
-            """)
-            db.execute("INSERT OR IGNORE INTO index_owner VALUES (1, ?)", (identity,))
-            if db.execute("SELECT identity FROM index_owner WHERE id = 1").fetchone()[0] != identity:
-                raise ValueError("The search index belongs to a different source or workplace")
-        client = vector_client if vector_client is not None else chromadb.PersistentClient(path=str(index.with_suffix(".chroma")))
-        name = "workplace-" + sha256(f"{index.resolve()}:{identity}".encode()).hexdigest()[:32]
-        self.vectors = client.get_or_create_collection(name, embedding_function=None,
+        namespace = str(path.resolve()) if vector_client is not None else None
+        index_fields = {key: sorted(fields) for key, fields in self.projection.items()}
+        if projection is None and demo_catalog:
+            # Ticket history is a filter only. Reuse the existing demo snapshot and vectors.
+            index_fields["serviceTickets"].remove("lifecycleHistory")
+        identity = json.dumps([namespace, workplace_field, workplace_id, index_fields], sort_keys=True)
+        name = "workplace-" + sha256(identity.encode()).hexdigest()[:32]
+        client = vector_client if vector_client is not None else chromadb.PersistentClient(path=str(path))
+        self.client = client
+        self.records = client.get_or_create_collection(name + "-records", embedding_function=None)
+        self.vectors = client.get_or_create_collection(name + "-chunks", embedding_function=None,
                                                         configuration={"hnsw": {"space": "cosine"}})
 
-    def _source_connection(self):
-        return sqlite3.connect(self.source.resolve().as_uri() + "?mode=ro", uri=True)
+    def _snapshot(self):
+        documents = self.records.get(ids=["current"], include=["documents"])["documents"]
+        return json.loads(documents[0]) if documents else None
 
-    def _documents(self, db, scope=None):
-        row = db.execute("SELECT data FROM state WHERE id = 1").fetchone()
-        if row is None:
-            raise ValueError("The Workplace SQLite database has no state row")
-        collections = json.loads(row[0])["collections"]
+    def _documents(self, collections, scope=None):
         documents = {}
         now = self.now()
-        for collection in self.projection.keys() if scope is None else self.projection.keys() & scope.collections:
+        for collection in sorted(self.projection):
+            if scope is not None and collection not in scope.collections:
+                continue
             records = collections.get(collection, [])
             if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
                 raise ValueError(f"{collection} must be a list of records")
@@ -202,70 +275,77 @@ class WorkplaceSearch:
                 documents[document.key] = document
         return documents
 
+    def load_records(self):
+        """Return a copy of the current records for a trusted adapter."""
+        with self.lock:
+            snapshot = self._snapshot()
+            return snapshot["collections"] if snapshot else {}
+
+    def initialize(self, load_initial_records):
+        """Seed once and reconcile vectors before accepting search requests."""
+        with self.lock:
+            previous = self._snapshot()
+            collections = previous["collections"] if previous is not None else load_initial_records()
+            return self._publish(collections, previous)
+
+    def replace_records(self, collections):
+        """Publish a complete replacement snapshot from a trusted adapter."""
+        with self.lock:
+            return self._publish(collections, self._snapshot())
+
     def refresh(self, *, force=False):
-        with self.sync_lock, closing(sqlite3.connect(self.index)) as index, closing(self._source_connection()) as source:
-            now = self.now().astimezone(timezone.utc)
-            checkpoint = index.execute("SELECT event_id, last_full FROM sync WHERE id = 1").fetchone()
-            source.execute("BEGIN")
-            has_journal = source.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events'").fetchone()
-            event_id = source.execute("SELECT COALESCE(MAX(id), 0) FROM events").fetchone()[0] if has_journal else None
-            full_due = checkpoint is None or now - datetime.fromisoformat(checkpoint[1]) >= timedelta(minutes=2)
-            if self.vectors_checked and not force and not full_due and event_id is not None and checkpoint[0] == event_id:
-                return self.status()["indexed"]
-            # Reconcile the entire state on journal changes to include same-transaction side effects.
-            documents = self._documents(source)
-            source.rollback()
-            indexed = dict(index.execute("SELECT key, text FROM records"))
-            available = set(self.vectors.get(include=[])["ids"])
-            references = defaultdict(set)
-            for key, vector_id in index.execute("SELECT key, id FROM vector_refs"):
-                references[key].add(vector_id)
-            changed = [record for key, record in documents.items()
-                       if force or indexed.get(key) != record.text or not references[key] or not references[key] <= available]
-            outdated = (indexed.keys() - documents.keys()) | {record.key for record in changed}
-            with index:
-                for table in ("records", "record_fts", "vector_refs"):
-                    index.executemany(f"DELETE FROM {table} WHERE key = ?", ((key,) for key in outdated))
-                for offset in range(0, len(changed), 32):
-                    batch = changed[offset:offset + 32]
-                    chunks = [(record.key, number, text) for record in batch
-                              for number, text in enumerate(self.embed.chunks(record.text))]
-                    revisions = {record.key: sha256(json.dumps([record.key, record.text]).encode()).hexdigest() for record in batch}
-                    ids = [f"{revisions[key]}-{number}" for key, number, _ in chunks]
-                    texts = [part[2] for part in chunks]
-                    payload = {}
-                    if self.projection.keys() == {"recipes"}:
-                        payload = {"documents": texts,
-                                   "metadatas": [{"recipe_id": documents[key].id, "chunk": number}
-                                                 for key, number, _ in chunks]}
-                    self.vectors.upsert(ids=ids, embeddings=self.embed(texts), **payload)
-                    index.executemany("INSERT INTO vector_refs VALUES (?, ?)",
-                                      ((part[0], vector_id) for part, vector_id in zip(chunks, ids, strict=True)))
-                    index.executemany("INSERT INTO records VALUES (?, ?)", ((r.key, r.text) for r in batch))
-                    index.executemany("INSERT INTO record_fts VALUES (?, ?, ?)",
-                                      ((r.key, r.title, f"{r.text}\n{' '.join(r.identifiers)}") for r in batch))
-                stamp = now.isoformat()
-                index.execute("INSERT OR REPLACE INTO sync VALUES (1, ?, ?, ?)", (event_id, stamp, stamp))
-                index.execute("DROP TABLE IF EXISTS vectors")
-            active = {vector_id for vector_id, in index.execute("SELECT id FROM vector_refs")}
-            obsolete = sorted(available - active)
-            self.vectors_checked = False
-            for offset in range(0, len(obsolete), 256):
-                self.vectors.delete(ids=obsolete[offset:offset + 256])
-            self.vectors_checked = True
-            return len(documents)
+        with self.lock:
+            previous = self._snapshot()
+            if previous is None:
+                return 0
+            return self._publish(previous["collections"], previous, force=force)
+
+    def _publish(self, collections, previous, *, force=False):
+        if not isinstance(collections, dict):
+            raise ValueError("A record snapshot must map collection IDs to lists of records")
+        # Validate JSON before writing any vectors.
+        json.dumps(collections, allow_nan=False)
+        documents = self._documents(collections)
+        old_refs = previous["vectorRefs"] if previous else {}
+        refs = {}
+        available = set(self.vectors.get(include=[])["ids"])
+        staged = []
+        for key, record in documents.items():
+            revision = sha256(json.dumps([key, record.text]).encode()).hexdigest()
+            old = old_refs.get(key)
+            if not force and old and old["revision"] == revision and set(old["ids"]) <= available:
+                refs[key] = old
+                continue
+            chunks = self.embed.chunks(record.text)
+            ids = [f"{revision}-{number}" for number in range(len(chunks))]
+            refs[key] = {"revision": revision, "ids": ids}
+            staged.extend((vector_id, key, chunk) for vector_id, chunk in zip(ids, chunks, strict=True)
+                          if force or vector_id not in available)
+        for start in range(0, len(staged), 128):
+            batch = staged[start:start + 128]
+            texts = [chunk for _, _, chunk in batch]
+            self.vectors.upsert(ids=[vector_id for vector_id, _, _ in batch], documents=texts,
+                                metadatas=[{"recordKey": key} for _, key, _ in batch], embeddings=self.embed(texts))
+        # Only this pointer publishes the new records and their associated embeddings to readers.
+        if previous is None or collections != previous["collections"] or refs != old_refs or staged:
+            snapshot = {"collections": collections, "vectorRefs": refs,
+                        "lastSync": self.now().astimezone(timezone.utc).isoformat()}
+            # Chroma requires an embedding even for this document, which is fetched only by ID.
+            self.records.upsert(ids=["current"], documents=[json.dumps(snapshot, ensure_ascii=False)], embeddings=[[1.0]])
+        active = {vector_id for ref in refs.values() for vector_id in ref["ids"]}
+        obsolete = sorted(available - active)
+        for start in range(0, len(obsolete), 256):
+            self.vectors.delete(ids=obsolete[start:start + 256])
+        return len(documents)
 
     def status(self, scope=None):
-        with closing(sqlite3.connect(self.index)) as db:
-            stamp = db.execute("SELECT last_sync FROM sync WHERE id = 1").fetchone()
-            if scope is None:
-                indexed = db.execute("SELECT COUNT(*) FROM records").fetchone()[0]
-            else:
-                with closing(self._source_connection()) as source:
-                    documents = self._documents(source, scope)
-                indexed = sum(key in documents and documents[key].text == content
-                              for key, content in db.execute("SELECT key, text FROM records"))
-            return {"lastSync": stamp[0] if stamp else None, "indexed": indexed}
+        with self.lock:
+            snapshot = self._snapshot()
+            if snapshot is None:
+                return {"lastSync": None, "indexed": 0}
+            indexed = (len(snapshot["vectorRefs"]) if scope is None else
+                       len(self._documents(snapshot["collections"], scope)))
+            return {"lastSync": snapshot["lastSync"], "indexed": indexed}
 
     def _catalog(self, query, scope, selected, plan, *, prefix=False):
         results = []
@@ -313,43 +393,109 @@ class WorkplaceSearch:
                             matches |= lookup[b, bf, str(value).strip().casefold()]
         return sorted(matches - set(anchors))
 
-    def _rank(self, db, query, documents, size, *, prefix=False):
+    def _rank(self, query, documents, vector_refs, size, *, prefix=False):
         terms = list(dict.fromkeys(words(query)))[:40]
         if not terms or not documents:
             return {}
-        expression = " OR ".join(f'"{term}"' + ("*" if prefix else "") for term in terms)
-        keywords = db.execute("""
-            SELECT f.key FROM record_fts f JOIN allowed a ON a.key = f.key JOIN records r ON r.key = f.key
-            WHERE record_fts MATCH ? AND a.text = r.text ORDER BY bm25(record_fts, 0, 4, 1), f.key LIMIT ?
-        """, (expression, size)).fetchall()
+        corpus = {}
+        for key, record in documents.items():
+            counts = Counter(words(f"{record.text} {' '.join(record.identifiers)}"))
+            counts.update({term: 4 * count for term, count in Counter(words(record.title)).items()})
+            corpus[key] = counts
+        lengths = {key: sum(counts.values()) for key, counts in corpus.items()}
+        average_length = sum(lengths.values()) / len(corpus) or 1
+        vocabulary = {term for counts in corpus.values() for term in counts}
+        matched_terms = set()
+        for term in terms:
+            matches = {word for word in vocabulary if word.startswith(term)} if prefix else {term} & vocabulary
+            if not matches and len(term) >= 5 and query.strip().isalpha():
+                matches = set(get_close_matches(term, vocabulary, n=1, cutoff=0.8))
+            matched_terms.update(matches)
+        keyword_scores = defaultdict(float)
+        for term in sorted(matched_terms):
+            hits = [(key, counts[term]) for key, counts in corpus.items() if counts[term]]
+            idf = log1p((len(corpus) - len(hits) + 0.5) / (len(hits) + 0.5))
+            for key, count in hits:
+                normalization = 1.2 * (0.25 + 0.75 * lengths[key] / average_length)
+                keyword_scores[key] += idf * (count * 2.2) / (count + normalization)
+        keywords = sorted(keyword_scores, key=lambda key: (-keyword_scores[key], key))[:size]
         scores = defaultdict(float)
-        for rank, (key,) in enumerate(keywords, 1):
+        for rank, key in enumerate(keywords, 1):
             scores[key] += 1 / (60 + rank)
         if prefix:
             return scores
-        eligible = dict(db.execute("""
-            SELECT v.id, v.key FROM vector_refs v JOIN allowed a ON a.key = v.key JOIN records r ON r.key = v.key
-            WHERE a.text = r.text
-        """))
+        eligible = {vector_id: key for key in documents for vector_id in vector_refs.get(key, {}).get("ids", ())}
         if eligible:
-            embed_query = getattr(self.embed, "for_query", self.embed)
-            results = self.vectors.query(ids=list(eligible), query_embeddings=embed_query([query]),
+            results = self.vectors.query(ids=list(eligible), query_embeddings=self.embed([query]),
                                          n_results=min(len(eligible), size * 4), include=["distances"])
             best = dict.fromkeys(eligible[vector_id] for vector_id, distance in
-                                 zip(results["ids"][0], results["distances"][0])
+                                 zip(results["ids"][0], results["distances"][0], strict=True)
                                  if vector_id in eligible and distance <= 0.68)
             for rank, key in enumerate(list(best)[:size], 1):
                 scores[key] += 1 / (60 + rank)
         return scores
 
     def scope_revision(self, scope):
-        with closing(self._source_connection()) as source:
-            records = self._documents(source, scope)
-        snapshot = [(key, record.text, record.attrs, record.links) for key, record in sorted(records.items())]
-        return sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()
+        with self.lock:
+            snapshot = self._snapshot()
+            collections = snapshot["collections"] if snapshot else {}
+            records = self._documents(collections, scope)
+            contacts = self._reception_contacts(collections, scope)
+        evidence = [(key, record.text, record.attrs, record.links) for key, record in sorted(records.items())]
+        if contacts:
+            evidence.append(("reception-directory", contacts))
+        return sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
 
-    def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None,
-               document_filter=None):
+    def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None):
+        with self.lock:
+            return self._search(query, scope, limit, collections, mode, record_date, candidate_keys)
+
+    def _reception_contacts(self, collections, scope):
+        # The demo directory uses the reception module's site and row permissions.
+        if not self.demo_catalog or scope.aggregate_only or "rooms" not in self.projection or "rooms" not in scope.collections:
+            return []
+        return [
+            {"type": "directory", "collection": "directory", "id": row["id"], "title": row["name"].strip(),
+             "status": "Receptionist"}
+            for row in collections.get("INITIAL_USERS", [])
+            if row.get("id") in RECEPTION_SAMPLE_IDS and row.get("roleId") == "receptionist"
+            and row.get("status") == "active" and row.get(self.workplace_field) == self.workplace_id
+            and isinstance(row.get("name"), str) and row["name"].strip() and scope.permits_record("rooms", row)
+        ]
+
+    def _limited_result(self, query, scope, authorized, selected, record_date, limit, *, collection_denied):
+        available = sorted(self.projection.keys() & scope.collections, key=lambda key: COLLECTIONS[key].label)
+        selected_available = scope.collections & selected if selected else set()
+        matches = []
+        if not scope.aggregate_only and (not selected_available or "serviceTickets" in selected_available):
+            terms = {term for term in words(RECORD_ID.sub(" ", query))
+                     if len(term) >= 4 and term.isalpha() and term not in RELATED_TICKET_IGNORED}
+            visible_tickets = {key: row for key, row in authorized.items()
+                               if row.collection == "serviceTickets" and (not record_date or row.attrs["date"] == record_date)}
+            exact = self._exact(visible_tickets, query, embedded=True)
+            ranks = {key: len(terms.intersection(words(f"{row.title} {row.description}")))
+                     for key, row in visible_tickets.items()}
+            minimum_hits = 1 if len(terms) == 1 else 2
+            ranked = sorted((key for key, hits in ranks.items() if hits >= minimum_hits and key not in exact),
+                            key=ranks.get, reverse=True)
+            matches = [visible_tickets[key].result() for key in (exact + ranked)]
+
+        message = ("Your current role isn’t authorized to access that information."
+                   if collection_denied else "I couldn’t find that record within your role’s access. "
+                   "Check the record ID or ask about information your role can view.")
+        if matches:
+            noun = "ticket" if len(matches) == 1 else "tickets"
+            message += f"\n\nI found {len(matches)} related {noun} you can view."
+        elif available:
+            labels = ", ".join(COLLECTIONS[key].label.lower() for key in available[:4])
+            if len(available) > 4:
+                labels += f", and {len(available) - 4} other collections"
+            verb = "view counts and summaries for" if scope.aggregate_only else "search"
+            message += f"\n\nWith this role, you can {verb} {labels}."
+        return {"query": query, "intent": "access_limited", "total": len(matches), "results": matches[:limit],
+                "message": message}
+
+    def _search(self, query, scope, limit, collections, mode, record_date, candidate_keys):
         if not isinstance(scope, Scope):
             raise PermissionError("Search requires a server-resolved scope")
         if not 1 <= len(query.strip()) <= 300 or not 1 <= limit <= 20 or mode not in {"auto", "suggest"}:
@@ -357,50 +503,139 @@ class WorkplaceSearch:
         selected = set(collections) if collections is not None else None
         if selected is not None and not selected <= COLLECTIONS.keys():
             raise ValueError("Unknown collection filter")
-        plan = plan_query(query, self.now().date())
-        with closing(self._source_connection()) as source:
-            authorized = self._documents(source, scope)
+        if mode == "auto" and PERSONAL_ADVANCE.search(normalize(query)):
+            return {
+                "query": query, "intent": "conduct_warning", "total": 0, "results": [],
+                "message": "Keep workplace interactions professional. Respect personal boundaries and avoid unwelcome "
+                           "advances. For a work-related meeting, ask at the reception desk.",
+            }
+        plan = plan_query(query, self.now().date()) if mode == "auto" else Plan("suggestions", None)
+        available = self.projection.keys() & scope.collections
+        collection_denied = mode == "auto" and (
+            (plan.collection is not None and plan.collection not in available) or (bool(selected) and not selected & available)
+        )
+        if not collection_denied and scope.aggregate_only and (mode != "auto" or plan.intent not in {"count", "summary"}):
+            return {"query": query, "intent": "aggregate_only", "total": None, "results": [],
+                    "message": "Management can run counts and summaries. Try “Count service tickets by status”."}
+        structured = mode == "auto" and plan.intent in {"count", "filtered_search", "summary"}
+        if not collection_denied and structured and selected and plan.collection and plan.collection not in selected:
+            label = COLLECTIONS[plan.collection].label
+            return {"query": query, "intent": "collection_conflict", "total": None, "results": [],
+                    "message": f"Your query asks for {label.lower()}, and the Collection filter excludes them. "
+                               "Choose All collections or a matching collection and run the search again."}
+        snapshot = self._snapshot()
+        stored = snapshot["collections"] if snapshot else {}
+        if not collection_denied and candidate_keys is None and not record_date and not plan.filters and (
+            plan.collection in {None, "rooms"} and plan.intent in {"hybrid", "suggestions", "navigation"}
+            and (selected is None or "rooms" in selected)
+        ):
+            text = normalize(query)
+            contacts = []
+            for row in self._reception_contacts(stored, scope):
+                name = normalize(row["title"])
+                if (mode == "suggest" and len(text) >= 2 and name.startswith(text)) or (
+                    mode == "auto" and (name == text or (PEOPLE_QUERY.search(text) and f" {name} " in f" {text} "))
+                ):
+                    contacts.append(row)
+            if contacts:
+                result = {"query": query, "intent": "directory", "total": len(contacts), "results": contacts[:limit]}
+                if mode == "auto":
+                    name = contacts[0]["title"]
+                    result["message"] = (f"{name} is a receptionist in the demo. You can ask for {name} at the reception desk."
+                                         if len(contacts) == 1 else f"I found {len(contacts)} demo reception contacts.")
+                return result
+        authorized = self._documents(stored, scope)
         if candidate_keys is not None:
             keys = set(candidate_keys)
             authorized = {key: record for key, record in authorized.items() if key in keys}
-        if document_filter is not None:
-            authorized = {key: record for key, record in authorized.items() if document_filter(record)}
+        if collection_denied:
+            return self._limited_result(query, scope, authorized, selected, record_date or dict(plan.filters).get("date"),
+                                        limit, collection_denied=True)
         documents = {key: r for key, r in authorized.items() if (selected is None or r.collection in selected)
                      and (record_date is None or r.attrs["date"] == record_date)}
         response = {"query": query, "intent": plan.intent, "total": None, "results": []}
-        catalog = self._catalog(query, scope, selected, plan, prefix=mode == "suggest") if candidate_keys is None else []
+        if mode == "auto" and plan.count_mode == "unloading_vehicles":
+            event_date = dict(plan.filters).get("date")
+            vehicles = {}
+            for record in documents.values():
+                if ((plate := record.attrs.get("unloadingVehicle")) is not None
+                        and (event_date is None or record.attrs["vehicleEntryDate"] == event_date)):
+                    vehicles.setdefault(plate, record)
+            total = len(vehicles)
+            noun = "vehicle" if total == 1 else "vehicles"
+            rows = [] if scope.aggregate_only else [record.result() for record in list(vehicles.values())[:limit]]
+            return {**response, "total": total, "results": rows,
+                    "message": f"{total} {noun} recorded entering for unloading."}
+        if mode == "auto" and plan.count_mode == "visitor_movements":
+            event_date = dict(plan.filters).get("date")
+            entered = exited = total = 0
+            for record in documents.values():
+                if record.collection != "visitors":
+                    continue
+                entry_day = record.attrs.get("entryRecordedAt")
+                exit_day = record.attrs.get("exitRecordedAt")
+                entry_match = entry_day is not None and (event_date is None or entry_day == event_date)
+                exit_match = exit_day is not None and (event_date is None or exit_day == event_date)
+                entered += entry_match
+                exited += exit_match
+                total += entry_match or exit_match
+            return {**response, "total": total, "visitorMovements": {"entered": entered, "exited": exited},
+                    "message": f"Visitor movements: {entered} entered, {exited} exited."}
+        catalog = (self._catalog(query, scope, selected, plan, prefix=mode == "suggest")
+                   if candidate_keys is None and not scope.aggregate_only else [])
         if plan.intent in {"navigation", "help"} and mode == "auto":
             return {**response, "results": catalog[:limit]}
-        exact = self._exact(documents, query)
+        exact = [] if scope.aggregate_only else self._exact(documents, query)
         if exact:
             return {**response, "intent": "identifier", "total": len(exact),
                     "results": [documents[key].result(1) for key in exact[:limit]]}
-        if mode == "auto" and RECORD_ID.fullmatch(query.strip()) and any(character.isdigit() for character in query):
+        reference = mode == "auto" and plan.intent not in {"count", "navigation"} and any(
+            term[0].isalpha() and any(char.isdigit() for char in term) for term in RECORD_ID.findall(query))
+        anchors = self._exact(authorized, query, embedded=True) if reference or plan.intent == "relationship" else []
+        if reference and not anchors:
+            return self._limited_result(query, scope, authorized, selected, record_date or dict(plan.filters).get("date"),
+                                        limit, collection_denied=False)
+        if reference and RECORD_ID.fullmatch(query.strip()):
             return {**response, "intent": "identifier", "total": 0}
         if plan.intent == "relationship" and mode == "auto":
-            anchors = self._exact(authorized, query, embedded=True)
             related = [key for key in self._related(authorized, anchors) if key in documents
                        and (not plan.collection or documents[key].collection == plan.collection)]
             return {**response, "total": len(related), "results": [documents[key].result() for key in related[:limit]]}
-        structured = mode == "auto" and plan.intent in {"count", "filtered_search", "summary"}
         if structured and plan.collection:
             documents = {key: r for key, r in documents.items() if r.collection == plan.collection}
-        with closing(sqlite3.connect(self.index)) as db:
-            db.execute("CREATE TEMP TABLE allowed (key TEXT PRIMARY KEY, text TEXT, attrs TEXT)")
-            db.executemany("INSERT INTO allowed VALUES (?, ?, ?)",
-                           ((key, r.text, json.dumps(r.attrs)) for key, r in documents.items()))
-            if structured:
-                where = " AND ".join("json_extract(attrs, ?) = ?" for _ in plan.filters) or "1"
-                params = [value for field, expected in plan.filters for value in (f"$.{field}", expected)]
-                total = db.execute(f"SELECT COUNT(*) FROM allowed WHERE {where}", params).fetchone()[0]
-                if plan.grouped:
-                    grouped = db.execute(f"""SELECT json_extract(attrs, '$.status') AS status, COUNT(*)
-                        FROM allowed WHERE {where} GROUP BY status ORDER BY status""", params).fetchall()
-                    response["aggregations"] = [{"status": status or "unspecified", "count": count} for status, count in grouped]
-                rows = db.execute(f"""SELECT key FROM allowed WHERE {where}
-                    ORDER BY json_extract(attrs, '$.date') DESC, key LIMIT ?""", [*params, limit]).fetchall()
-                return {**response, "total": total, "results": [documents[key].result() for key, in rows]}
-            scores = self._rank(db, query, documents, max(20, limit), prefix=mode == "suggest")
+        if structured:
+            matches = [record for record in documents.values()
+                       if all(expected in record.attrs.get(field, ()) if field == "resolvedDate"
+                              else record.attrs.get(field) == expected for field, expected in plan.filters)]
+            total = len(matches)
+            if ("category", "it") in plan.filters and ("ticketPending", "1") in plan.filters:
+                noun = "ticket" if total == 1 else "tickets"
+                response["message"] = (f"I found {total} pending IT {noun} you can access." if total
+                                       else "I couldn’t find any pending IT tickets within your role’s access and filters.")
+                response["subject"] = "pending_it_tickets"
+            if plan.intent == "count" and (resolved_date := dict(plan.filters).get("resolvedDate")):
+                noun = "service ticket" if total == 1 else "service tickets"
+                verb = "was" if total == 1 else "were"
+                response["message"] = f"The records show that {total} {noun} {verb} resolved on {resolved_date}."
+            if plan.intent == "count" and ("enteredWithoutWorkPermit", "1") in plan.filters:
+                noun = "entry" if total == 1 else "entries"
+                response["message"] = f"{total} confirmed {noun} without a work permit."
+            if ("noExitAfterPermitExpiry", "1") in plan.filters:
+                noun = "entry" if total == 1 else "entries"
+                response["message"] = f"{total} recorded {noun} with no exit logged after their permits expired."
+            if plan.intent == "summary" and plan.collection:
+                response["collection"] = plan.collection
+            if plan.grouped or plan.intent == "summary":
+                grouped = Counter(record.attrs["status"] for record in matches)
+                response["aggregations"] = [{"status": status or "unspecified", "count": count}
+                                             for status, count in sorted(grouped.items())]
+            if scope.aggregate_only:
+                return {**response, "total": total, "aggregate_only": True}
+            matches.sort(key=lambda record: record.key)
+            matches.sort(key=lambda record: record.attrs["date"], reverse=True)
+            return {**response, "total": total, "results": [record.result() for record in matches[:limit]]}
+        scores = self._rank(query, documents, snapshot["vectorRefs"] if snapshot else {},
+                            max(20, limit), prefix=mode == "suggest")
         ranked = sorted(scores, key=lambda key: (-scores[key], key))
         return {**response, "intent": "hybrid" if mode == "auto" else "suggestions",
                 "results": (catalog + [documents[key].result(scores[key]) for key in ranked])[:limit]}

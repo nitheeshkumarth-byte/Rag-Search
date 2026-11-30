@@ -1,8 +1,9 @@
-"""Generate optional answers from scoped search results using Groq."""
+"""Generate optional answers from scoped search results using Gemini."""
 
 import json
 import logging
 import os
+import re
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -15,51 +16,62 @@ SYSTEM_PROMPT = (
     'Return only JSON in the shape {"evidence":[{"id":"record ID","quote":"exact excerpt"}]}. '
     'Use only supplied IDs and text. Return {"evidence":[]} if there is insufficient evidence.'
 )
+EVIDENCE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["evidence"],
+    "properties": {
+        "evidence": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["id", "quote"],
+                "properties": {"id": {"type": "string"}, "quote": {"type": "string"}},
+            },
+        },
+    },
+}
 
 
 def generate_answer(query, excerpts):
-    return complete_groq(SYSTEM_PROMPT, {"query": redact(query), "excerpts": excerpts})
-
-
-def complete_groq(system_prompt, payload, *, timeout=8, max_tokens=1024):
-    key = os.environ.get("GROQ_API_KEY", "").strip()
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not key:
-        raise ValueError("Set GROQ_API_KEY to enable Groq answers")
+        raise ValueError("Set GEMINI_API_KEY to enable Gemini answers.")
+    model = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-3.5-flash-lite"
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", model):
+        raise ValueError("GEMINI_MODEL must be a Gemini model ID.")
 
+    payload = json.dumps({"query": redact(query), "excerpts": excerpts})
     request = Request(
-        "https://api.groq.com/openai/v1/chat/completions",
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
         data=json.dumps({
-            "model": os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b"),
-            "messages": [
-                {
-                    "role": "system",
-                    "content": system_prompt,
-                },
-                {
-                    "role": "user",
-                    "content": json.dumps(payload),
-                },
-            ],
-            "max_completion_tokens": max_tokens,
+            "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": payload}]}],
+            "generationConfig": {"responseMimeType": "application/json", "responseJsonSchema": EVIDENCE_SCHEMA,
+                                 "maxOutputTokens": 1024},
         }).encode("utf-8"),
         method="POST",
     )
     try:
-        with urlopen(request, timeout=timeout) as response:
-            result = json.load(response)
-        answer = result["choices"][0]["message"]["content"]
+        with urlopen(request, timeout=8) as response:
+            result = json.loads(response.read(65536))
+        candidate = result["candidates"][0]
+        if candidate.get("finishReason") != "STOP":
+            raise ValueError("Gemini did not complete the answer.")
+        answer = "".join(part.get("text", "") for part in candidate["content"]["parts"] if not part.get("thought"))
     except HTTPError as error:
-        raise ValueError(f"Groq returned HTTP {error.code}") from None
+        raise ValueError(f"Gemini returned HTTP {error.code}") from None
     except (URLError, TimeoutError):
-        raise ValueError("Groq could not be reached before the timeout") from None
-    except (KeyError, IndexError, TypeError, json.JSONDecodeError):
-        raise ValueError("Groq returned an invalid answer response") from None
-    if not isinstance(answer, str) or not answer.strip():
-        raise ValueError("Groq returned an empty answer")
-    usage = result.get("usage")
-    details = usage.get("prompt_tokens_details") if isinstance(usage, dict) else None
-    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+        raise ValueError("Gemini could not be reached before the timeout.") from None
+    except (KeyError, IndexError, TypeError, AttributeError, json.JSONDecodeError, UnicodeDecodeError):
+        raise ValueError("Gemini returned an invalid answer response.") from None
+    if not answer.strip():
+        raise ValueError("Gemini returned an empty answer.")
+    usage = result.get("usageMetadata")
+    cached = usage.get("cachedContentTokenCount") if isinstance(usage, dict) else None
     if type(cached) is int and cached >= 0:
-        LOGGER.debug("Groq reported %d cached prompt tokens", cached)
+        LOGGER.debug("Gemini reported %d cached prompt tokens", cached)
     return answer.strip()

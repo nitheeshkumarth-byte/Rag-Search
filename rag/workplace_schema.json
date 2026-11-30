@@ -1,0 +1,2750 @@
+{
+  "source": "Workplace Project Schema (27 November 2026)",
+  "models": {
+    "visitors": {
+      "sourceSection": "shared",
+      "fields": {
+        "arrivedAt": "null / string",
+        "auditScope": "string",
+        "badge": "string",
+        "category": "string",
+        "checkIn": "string",
+        "checkedOutAt": "string",
+        "company": "string",
+        "createdAt": "string",
+        "deliveryChallan": "string",
+        "email": "string",
+        "employeeId": "string",
+        "escort": "string",
+        "expectedOut": "string",
+        "groupCount": "number",
+        "groupMembers": "array / null",
+        "groupMembers[]": "string",
+        "host": "string",
+        "id": "string / number",
+        "interviewerPanel": "string",
+        "inviteLink": "string",
+        "isOverstay": "boolean",
+        "isPhotoMasked": "boolean",
+        "isReturning": "boolean",
+        "issueDate": "string",
+        "laptopDeclared": "boolean",
+        "laptopSerial": "string",
+        "meeting": "string",
+        "name": "string",
+        "ndaSigned": "boolean",
+        "overstayDuration": "string",
+        "packagesCount": "number",
+        "parkingBay": "string",
+        "permittedZones": "string",
+        "phone": "string",
+        "photo": "workflow-dependent",
+        "position": "string",
+        "previousVisits": "number",
+        "protocolOfficer": "string",
+        "resumeVerified": "boolean",
+        "safetyInduction": "string",
+        "source": "string",
+        "status": "string",
+        "storageMedia": "string",
+        "toolsDeclared": "string",
+        "validUntilDate": "workflow-dependent",
+        "vehicleNo": "string",
+        "visitDate": "string",
+        "visitType": "string",
+        "workOrder": "string"
+      },
+      "sample": {
+        "arrivedAt": "2026-11-27T09:00:00+05:30",
+        "auditScope": "Sample audit scope",
+        "badge": "DEMO-BADGE-001",
+        "category": "Operations",
+        "checkIn": "2026-11-27T09:00:00+05:30",
+        "checkedOutAt": "2026-11-27T10:05:00+05:30",
+        "company": "Tata Steel",
+        "createdAt": "2026-11-27T09:00:00+05:30",
+        "deliveryChallan": "Sample delivery challan",
+        "email": "sample@example.invalid",
+        "employeeId": "EMP-DEMO-001",
+        "escort": "Sample escort",
+        "expectedOut": "2026-11-27",
+        "groupCount": 1,
+        "groupMembers": [
+          "Sample group members"
+        ],
+        "host": "Priya Shah",
+        "id": "VIS-101",
+        "interviewerPanel": "Sample interviewer panel",
+        "inviteLink": "https://example.invalid/demo",
+        "isOverstay": false,
+        "isPhotoMasked": true,
+        "isReturning": false,
+        "issueDate": "2026-11-27",
+        "laptopDeclared": true,
+        "laptopSerial": "Sample laptop serial",
+        "meeting": "Sample meeting",
+        "name": "Alex Morgan",
+        "ndaSigned": true,
+        "overstayDuration": "Sample overstay duration",
+        "packagesCount": 1,
+        "parkingBay": "Sample parking bay",
+        "permittedZones": "Sample permitted zones",
+        "phone": "+1-202-555-0108",
+        "photo": "Sample photo",
+        "position": "Sample position",
+        "previousVisits": 1,
+        "protocolOfficer": "Sample protocol officer",
+        "resumeVerified": true,
+        "safetyInduction": "Sample safety induction",
+        "source": "Sample source",
+        "status": "checked-out",
+        "storageMedia": "Sample storage media",
+        "toolsDeclared": "Sample tools declared",
+        "validUntilDate": "2026-11-27",
+        "vehicleNo": "KA 01 DM 0001",
+        "visitDate": "2026-11-27",
+        "visitType": "scheduled",
+        "workOrder": "WO-314"
+      }
+    },
+    "gatePasses": {
+      "sourceSection": "shared",
+      "fields": {
+        "activity": "string",
+        "approver": "string",
+        "company": "string",
+        "createdAt": "string",
+        "date": "string",
+        "department": "string",
+        "departureTime": "string",
+        "driverContact": "string",
+        "driverLicense": "string",
+        "driverName": "string",
+        "employeeId": "string",
+        "endTime": "string",
+        "expectedReturnDate": "string",
+        "gate": "string",
+        "guest": "string",
+        "id": "string / number",
+        "inTimestamp": "string",
+        "isOverdue": "boolean",
+        "issueDate": "string",
+        "item": "workflow-dependent",
+        "items": "array",
+        "items[]": "object",
+        "items[].approxValue": "number",
+        "items[].name": "string",
+        "items[].qty": "number",
+        "items[].serialNo": "string",
+        "items[].unit": "string",
+        "linkedMovementId": "string",
+        "loadState": "string",
+        "material": "string",
+        "multiLevelApproval": "object",
+        "multiLevelApproval.level1": "object",
+        "multiLevelApproval.level1.name": "string",
+        "multiLevelApproval.level1.role": "string",
+        "multiLevelApproval.level1.status": "string",
+        "multiLevelApproval.level1.time": "string",
+        "multiLevelApproval.level2": "object",
+        "multiLevelApproval.level2.name": "string",
+        "multiLevelApproval.level2.role": "string",
+        "multiLevelApproval.level2.status": "string",
+        "multiLevelApproval.level2.time": "string",
+        "multiLevelApproval.level3": "object",
+        "multiLevelApproval.level3.name": "string",
+        "multiLevelApproval.level3.role": "string",
+        "multiLevelApproval.level3.status": "string",
+        "multiLevelApproval.level3.time": "string",
+        "name": "string",
+        "outTimestamp": "string",
+        "overdueDuration": "string",
+        "passType": "string",
+        "pucValid": "boolean",
+        "purpose": "string",
+        "quantity": "string",
+        "requester": "string",
+        "room": "string",
+        "securityGuard": "string",
+        "startTime": "string",
+        "status": "string",
+        "subType": "string",
+        "totalValue": "number",
+        "transporter": "string",
+        "type": "string",
+        "usageType": "string",
+        "validUntil": "string",
+        "validity": "string",
+        "value": "number / string",
+        "vehicleNo": "string",
+        "vehicleType": "string"
+      },
+      "sample": {
+        "activity": "Sample activity",
+        "approver": "Demo Approver",
+        "company": "Northstar Logistics",
+        "createdAt": "2026-11-27T09:00:00+05:30",
+        "date": "2026-11-27",
+        "department": "Facilities",
+        "departureTime": "2026-11-27T09:00:00+05:30",
+        "driverContact": "+1-202-555-0108",
+        "driverLicense": "Sample driver license",
+        "driverName": "Sample driver name",
+        "employeeId": "EMP-DEMO-001",
+        "endTime": "2026-11-27T09:00:00+05:30",
+        "expectedReturnDate": "2026-11-27",
+        "gate": "North Gate",
+        "guest": "Sample guest",
+        "id": "GP-1024",
+        "inTimestamp": "Sample in timestamp",
+        "isOverdue": false,
+        "issueDate": "2026-11-27",
+        "item": "Sample item",
+        "items": [
+          {
+            "approxValue": 1,
+            "name": "Stainless steel fittings",
+            "qty": 24,
+            "serialNo": "Sample serial no",
+            "unit": "pcs"
+          }
+        ],
+        "linkedMovementId": "MAT-210",
+        "loadState": "Sample load state",
+        "material": "Sample material",
+        "multiLevelApproval": {
+          "level1": {
+            "name": "Demo record",
+            "role": "Technician",
+            "status": "open",
+            "time": "2026-11-27T09:00:00+05:30"
+          },
+          "level2": {
+            "name": "Demo record",
+            "role": "Technician",
+            "status": "open",
+            "time": "2026-11-27T09:00:00+05:30"
+          },
+          "level3": {
+            "name": "Demo record",
+            "role": "Technician",
+            "status": "open",
+            "time": "2026-11-27T09:00:00+05:30"
+          }
+        },
+        "name": "North gate delivery",
+        "outTimestamp": "Sample out timestamp",
+        "overdueDuration": "Sample overdue duration",
+        "passType": "Sample pass type",
+        "pucValid": true,
+        "purpose": "Unloading",
+        "quantity": "4",
+        "requester": "Sample requester",
+        "room": "Cedar meeting room",
+        "securityGuard": "Sample security guard",
+        "startTime": "2026-11-27T09:00:00+05:30",
+        "status": "pending",
+        "subType": "Sample sub type",
+        "totalValue": 1,
+        "transporter": "Sample transporter",
+        "type": "General",
+        "usageType": "Sample usage type",
+        "validUntil": "2026-11-27",
+        "validity": "2026-11-27",
+        "value": "Sample value",
+        "vehicleNo": "KA 04 AB 1234",
+        "vehicleType": "Sample vehicle type"
+      }
+    },
+    "rooms": {
+      "sourceSection": "shared",
+      "fields": {
+        "bookedBy": "string",
+        "calendarSync": "string",
+        "capacity": "number",
+        "current": "string",
+        "features": "array",
+        "features[]": "string",
+        "floor": "string",
+        "id": "string / number",
+        "linkedVisitors": "array",
+        "linkedVisitors[]": "string",
+        "name": "string",
+        "next": "string",
+        "status": "string"
+      },
+      "sample": {
+        "bookedBy": "Sample booked by",
+        "calendarSync": "Sample calendar sync",
+        "capacity": 8,
+        "current": "Sample current",
+        "features": [
+          "Sample features"
+        ],
+        "floor": "Sample floor",
+        "id": "ROOM-1",
+        "linkedVisitors": [
+          "Sample linked visitors"
+        ],
+        "name": "Cedar meeting room",
+        "next": "Sample next",
+        "status": "available"
+      }
+    },
+    "couriers": {
+      "sourceSection": "shared",
+      "fields": {
+        "awbNumber": "string",
+        "collectedAt": "null / string",
+        "collectedBy": "null / string",
+        "collectionProof": "null / string",
+        "courierPartner": "string",
+        "department": "string",
+        "from": "string",
+        "id": "string / number",
+        "packageDetails": "string",
+        "pickupPin": "string",
+        "recipient": "string",
+        "recipientPhone": "string",
+        "status": "string",
+        "time": "string",
+        "type": "string"
+      },
+      "sample": {
+        "awbNumber": "NS-819",
+        "collectedAt": "2026-11-27T09:00:00+05:30",
+        "collectedBy": "Sample collected by",
+        "collectionProof": "Sample collection proof",
+        "courierPartner": "Northstar Logistics",
+        "department": "Facilities",
+        "from": "Sample from",
+        "id": "CR-101",
+        "packageDetails": "Sample package details",
+        "pickupPin": "INVALID-DEMO-CODE",
+        "recipient": "Facilities desk",
+        "recipientPhone": "+1-202-555-0108",
+        "status": "pending-collection",
+        "time": "2026-11-27T09:00:00+05:30",
+        "type": "General"
+      }
+    },
+    "employeeLeaves": {
+      "sourceSection": "shared",
+      "fields": {
+        "days": "number",
+        "employeeId": "string",
+        "end": "string",
+        "id": "string / number",
+        "reason": "string",
+        "start": "string",
+        "status": "string"
+      },
+      "sample": {
+        "days": 1,
+        "employeeId": "EMP-DEMO-001",
+        "end": "2026-11-27",
+        "id": "DEMO-EMPLOYEELEAVES-001",
+        "reason": "Sample reason",
+        "start": "2026-11-27",
+        "status": "open"
+      }
+    },
+    "attendance": {
+      "sourceSection": "shared",
+      "fields": {
+        "date": "string",
+        "employeeId": "string",
+        "id": "string / number",
+        "status": "string"
+      },
+      "sample": {
+        "date": "2026-11-27",
+        "employeeId": "EMP-DEMO-001",
+        "id": "DEMO-ATTENDANCE-001",
+        "status": "open"
+      }
+    },
+    "materials": {
+      "sourceSection": "shared",
+      "fields": {
+        "approvalMatrix": "string",
+        "bill": "null / object",
+        "bill.data": "string",
+        "bill.name": "string",
+        "challanNo": "string",
+        "description": "string",
+        "discrepancyDetails": "string",
+        "dispatchDate": "null / string",
+        "driverContact": "string",
+        "driverName": "string",
+        "erpSync": "object",
+        "erpSync.sapDocNo": "string",
+        "erpSync.status": "string",
+        "erpSync.timestamp": "string",
+        "ewayBillNo": "string",
+        "facilityPassId": "null / string",
+        "gate": "string",
+        "grnNumber": "string",
+        "guardChecks": "array",
+        "guardChecks[]": "workflow-dependent",
+        "guardChecks[].direction": "string",
+        "guardChecks[].guard": "string",
+        "guardChecks[].notes": "string",
+        "guardChecks[].result": "string",
+        "guardChecks[].time": "string",
+        "id": "string / number",
+        "invoiceNo": "string",
+        "items": "array",
+        "items[]": "object",
+        "items[].approxValue": "number",
+        "items[].batchNo": "string",
+        "items[].id": "string",
+        "items[].lotNo": "string",
+        "items[].name": "string",
+        "items[].qtyReceived": "number",
+        "items[].qtySent": "number",
+        "items[].returnedDate": "null / string",
+        "items[].serialNo": "string",
+        "items[].status": "string",
+        "items[].unit": "string",
+        "loadedWeight": "number",
+        "outwardSubType": "null / string",
+        "partialReturnLogs": "array",
+        "partialReturnLogs[]": "object",
+        "partialReturnLogs[].gate": "string",
+        "partialReturnLogs[].guard": "string",
+        "partialReturnLogs[].itemsReceived": "string",
+        "partialReturnLogs[].pendingCount": "number",
+        "partialReturnLogs[].remarks": "string",
+        "partialReturnLogs[].timestamp": "string",
+        "partialReturnSummary": "string",
+        "photosAttached": "number",
+        "po": "string",
+        "qty": "string",
+        "receiver": "string",
+        "returnDate": "null / string",
+        "status": "string",
+        "totalValue": "number",
+        "transporter": "string",
+        "type": "string",
+        "vehicleNo": "string",
+        "vehiclePassId": "string",
+        "vehicleStage": "null / string",
+        "vendor": "string",
+        "weighbridge": "null / object",
+        "weighbridge.grossWeight": "string",
+        "weighbridge.netWeight": "string",
+        "weighbridge.tareWeight": "string",
+        "weighbridge.ticketNo": "string",
+        "weighbridge.timestamp": "string"
+      },
+      "sample": {
+        "approvalMatrix": "Sample approval matrix",
+        "bill": {
+          "data": "Sample data",
+          "name": "Demo record"
+        },
+        "challanNo": "Sample challan no",
+        "description": "Stainless steel fittings",
+        "discrepancyDetails": "Sample discrepancy details",
+        "dispatchDate": "2026-11-27",
+        "driverContact": "+1-202-555-0108",
+        "driverName": "Sample driver name",
+        "erpSync": {
+          "sapDocNo": "Sample sap doc no",
+          "status": "open",
+          "timestamp": "2026-11-27T09:00:00+05:30"
+        },
+        "ewayBillNo": "Sample eway bill no",
+        "facilityPassId": "GP-1024",
+        "gate": "North Gate",
+        "grnNumber": "Sample grn number",
+        "guardChecks": [
+          {
+            "direction": "in",
+            "guard": "Demo Security Guard",
+            "notes": "Synthetic demo note",
+            "result": "Sample result",
+            "time": "2026-11-27T09:00:00+05:30"
+          }
+        ],
+        "id": "MAT-210",
+        "invoiceNo": "Sample invoice no",
+        "items": [
+          {
+            "approxValue": 1,
+            "batchNo": "Sample batch no",
+            "id": "DEMO-MATERIALS-001",
+            "lotNo": "Sample lot no",
+            "name": "Stainless steel fittings",
+            "qtyReceived": 12,
+            "qtySent": 24,
+            "returnedDate": "2026-11-27",
+            "serialNo": "Sample serial no",
+            "status": "open",
+            "unit": "pcs"
+          }
+        ],
+        "loadedWeight": 1,
+        "outwardSubType": "Sample outward sub type",
+        "partialReturnLogs": [
+          {
+            "gate": "North Gate",
+            "guard": "Demo Security Guard",
+            "itemsReceived": "Sample items received",
+            "pendingCount": 1,
+            "remarks": "Sample remarks",
+            "timestamp": "2026-11-27T09:00:00+05:30"
+          }
+        ],
+        "partialReturnSummary": "Sample partial return summary",
+        "photosAttached": 1,
+        "po": "Sample po",
+        "qty": "24",
+        "receiver": "Sample receiver",
+        "returnDate": "2026-11-27",
+        "status": "pending",
+        "totalValue": 1,
+        "transporter": "Sample transporter",
+        "type": "General",
+        "vehicleNo": "KA 01 DM 0001",
+        "vehiclePassId": "GP-1024",
+        "vehicleStage": "Sample vehicle stage",
+        "vendor": "Tata Steel",
+        "weighbridge": {
+          "grossWeight": "Sample gross weight",
+          "netWeight": "Sample net weight",
+          "tareWeight": "Sample tare weight",
+          "ticketNo": "Sample ticket no",
+          "timestamp": "2026-11-27T09:00:00+05:30"
+        }
+      }
+    },
+    "contractorCompanies": {
+      "sourceSection": "shared",
+      "fields": {
+        "activeWorkOrders": "array",
+        "activeWorkOrders[]": "string",
+        "allocatedHeadcount": "number",
+        "complianceScore": "number",
+        "email": "string",
+        "esiRegistration": "object",
+        "esiRegistration.code": "string",
+        "esiRegistration.status": "string",
+        "id": "string / number",
+        "insurance": "object",
+        "insurance.expiry": "string",
+        "insurance.policy": "string",
+        "insurance.status": "string",
+        "insurance.type": "string",
+        "labourLicence": "object",
+        "labourLicence.number": "string",
+        "labourLicence.status": "string",
+        "labourLicence.validity": "string",
+        "name": "string",
+        "pfRegistration": "object",
+        "pfRegistration.code": "string",
+        "pfRegistration.lastChallanMonth": "string",
+        "pfRegistration.status": "string",
+        "phone": "string",
+        "presentToday": "number",
+        "spoc": "string",
+        "vendorCode": "string"
+      },
+      "sample": {
+        "activeWorkOrders": [
+          "Sample active work orders"
+        ],
+        "allocatedHeadcount": 1,
+        "complianceScore": 96,
+        "email": "sample@example.invalid",
+        "esiRegistration": {
+          "code": "Sample code",
+          "status": "open"
+        },
+        "id": "CO-11",
+        "insurance": {
+          "expiry": "2026-11-27",
+          "policy": "Sample policy",
+          "status": "open",
+          "type": "General"
+        },
+        "labourLicence": {
+          "number": "Sample number",
+          "status": "open",
+          "validity": "2026-11-27"
+        },
+        "name": "Tata Steel",
+        "pfRegistration": {
+          "code": "Sample code",
+          "lastChallanMonth": "Sample last challan month",
+          "status": "open"
+        },
+        "phone": "+1-202-555-0108",
+        "presentToday": 1,
+        "spoc": "Sample spoc",
+        "vendorCode": "VND-041"
+      }
+    },
+    "contractors": {
+      "sourceSection": "shared",
+      "fields": {
+        "blockReason": "null / string",
+        "company": "string",
+        "gatePassValidTill": "string",
+        "id": "string / number",
+        "idNumber": "string",
+        "idType": "string",
+        "inTime": "string",
+        "induction": "string",
+        "inductionCode": "string",
+        "inductionExpiry": "string",
+        "lastEntryDate": "workflow-dependent",
+        "medical": "string",
+        "medicalExpiry": "string",
+        "name": "string",
+        "outTime": "null / string",
+        "policeVerification": "string",
+        "status": "string",
+        "todayAttendance": "string",
+        "trade": "string",
+        "trainingHours": "number",
+        "workOrder": "string"
+      },
+      "sample": {
+        "blockReason": "Sample block reason",
+        "company": "Tata Steel",
+        "gatePassValidTill": "2026-11-27",
+        "id": "CTR-108",
+        "idNumber": "Sample id number",
+        "idType": "Sample id type",
+        "inTime": "2026-11-27T09:00:00+05:30",
+        "induction": "Sample induction",
+        "inductionCode": "INVALID-DEMO-CODE",
+        "inductionExpiry": "2026-11-27",
+        "lastEntryDate": "2026-11-27",
+        "medical": "Sample medical",
+        "medicalExpiry": "2026-11-27",
+        "name": "Jamie Singh",
+        "outTime": "2026-11-27T09:00:00+05:30",
+        "policeVerification": "Sample police verification",
+        "status": "open",
+        "todayAttendance": "Sample today attendance",
+        "trade": "Electrician",
+        "trainingHours": 1,
+        "workOrder": "WO-314"
+      }
+    },
+    "contractorTools": {
+      "sourceSection": "shared",
+      "fields": {
+        "calibrationExpiry": "string",
+        "contractor": "string",
+        "declaredBy": "string",
+        "description": "string",
+        "electricalTag": "string",
+        "entryDate": "string",
+        "expectedExitDate": "string",
+        "id": "string / number",
+        "personName": "workflow-dependent",
+        "rgpNumber": "string",
+        "serialNumber": "string",
+        "status": "string",
+        "workOrder": "string"
+      },
+      "sample": {
+        "calibrationExpiry": "2026-11-27",
+        "contractor": "Tata Steel",
+        "declaredBy": "Sample declared by",
+        "description": "Hydraulic torque wrench",
+        "electricalTag": "Sample electrical tag",
+        "entryDate": "2026-11-27",
+        "expectedExitDate": "2026-11-27",
+        "id": "TOOL-15",
+        "personName": "Sample person name",
+        "rgpNumber": "Sample rgp number",
+        "serialNumber": "Sample serial number",
+        "status": "open",
+        "workOrder": "WO-314"
+      }
+    },
+    "permits": {
+      "sourceSection": "shared",
+      "fields": {
+        "approvedBy": "string",
+        "area": "string",
+        "areaApprovedAt": "null / string",
+        "areaOwner": "string",
+        "assignedWorkers": "array",
+        "assignedWorkers[]": "string",
+        "conflictsDetected": "array",
+        "conflictsDetected[]": "object",
+        "conflictsDetected[].conflictLocation": "string",
+        "conflictsDetected[].conflictPermitId": "string",
+        "conflictsDetected[].conflictType": "string",
+        "conflictsDetected[].resolution": "string",
+        "conflictsDetected[].severity": "string",
+        "contractor": "string",
+        "date": "string",
+        "ehsApprovedAt": "null / string",
+        "ehsApprover": "string",
+        "extendedBy": "string",
+        "extensionHours": "number",
+        "extensionReason": "workflow-dependent",
+        "gasTest": "null / object",
+        "gasTest.co": "string",
+        "gasTest.h2s": "string",
+        "gasTest.lel": "string",
+        "gasTest.o2": "string",
+        "gasTest.status": "string",
+        "gasTest.testedBy": "string",
+        "gasTest.time": "string",
+        "hazards": "array",
+        "hazards[]": "string",
+        "id": "string / number",
+        "isolations": "array",
+        "isolations[]": "string",
+        "linkedRgp": "string",
+        "location": "string",
+        "ppeRequired": "array",
+        "ppeRequired[]": "string",
+        "requester": "string",
+        "siteRestoration": "object",
+        "siteRestoration.checks": "object",
+        "siteRestoration.checks.gasRechecked": "boolean",
+        "siteRestoration.checks.lotoRemoved": "boolean",
+        "siteRestoration.checks.slagRemoved": "boolean",
+        "siteRestoration.checks.toolsCleared": "boolean",
+        "siteRestoration.closedAt": "workflow-dependent",
+        "siteRestoration.notes": "workflow-dependent",
+        "siteRestoration.signedBy": "null / string",
+        "siteRestoration.status": "string",
+        "stage": "string",
+        "status": "string",
+        "suspendedBy": "string",
+        "suspendedReason": "string",
+        "type": "string",
+        "validFrom": "string",
+        "validTo": "string",
+        "verifiedChecks": "array",
+        "verifiedChecks[]": "string",
+        "workOrder": "string"
+      },
+      "sample": {
+        "approvedBy": "Sample approved by",
+        "area": "Utilities",
+        "areaApprovedAt": "2026-11-27T09:00:00+05:30",
+        "areaOwner": "Sample area owner",
+        "assignedWorkers": [
+          "Sample assigned workers"
+        ],
+        "conflictsDetected": [
+          {
+            "conflictLocation": "Sample conflict location",
+            "conflictPermitId": "WP-105",
+            "conflictType": "Sample conflict type",
+            "resolution": "Sample resolution",
+            "severity": "medium"
+          }
+        ],
+        "contractor": "Tata Steel",
+        "date": "2026-11-27",
+        "ehsApprovedAt": "2026-11-27T09:00:00+05:30",
+        "ehsApprover": "Sample ehs approver",
+        "extendedBy": "Sample extended by",
+        "extensionHours": 1,
+        "extensionReason": "Sample extension reason",
+        "gasTest": {
+          "co": "Sample co",
+          "h2s": "Sample h2s",
+          "lel": "Sample lel",
+          "o2": "Sample o2",
+          "status": "open",
+          "testedBy": "Sample tested by",
+          "time": "2026-11-27T09:00:00+05:30"
+        },
+        "hazards": [
+          "Sample hazards"
+        ],
+        "id": "WP-104",
+        "isolations": [
+          "Sample isolations"
+        ],
+        "linkedRgp": "Sample linked rgp",
+        "location": "Boiler room",
+        "ppeRequired": [
+          "Sample ppe required"
+        ],
+        "requester": "Sample requester",
+        "siteRestoration": {
+          "checks": {
+            "gasRechecked": true,
+            "lotoRemoved": true,
+            "slagRemoved": true,
+            "toolsCleared": true
+          },
+          "closedAt": "2026-11-27T09:00:00+05:30",
+          "notes": "Synthetic demo note",
+          "signedBy": "Sample signed by",
+          "status": "open"
+        },
+        "stage": "Sample stage",
+        "status": "pending",
+        "suspendedBy": "Sample suspended by",
+        "suspendedReason": "Sample suspended reason",
+        "type": "Hot work",
+        "validFrom": "2026-11-27",
+        "validTo": "2026-11-27",
+        "verifiedChecks": [
+          "Sample verified checks"
+        ],
+        "workOrder": "WO-314"
+      }
+    },
+    "workerAttendance": {
+      "sourceSection": "shared",
+      "fields": {
+        "date": "string",
+        "id": "string / number",
+        "inTime": "string",
+        "outTime": "null / string",
+        "status": "string",
+        "workerId": "string"
+      },
+      "sample": {
+        "date": "2026-11-27",
+        "id": "WA-113",
+        "inTime": "2026-11-27T09:00:00+05:30",
+        "outTime": "2026-11-27T09:00:00+05:30",
+        "status": "present",
+        "workerId": "CTR-108"
+      }
+    },
+    "routes": {
+      "sourceSection": "shared",
+      "fields": {
+        "assignedGuardId": "string",
+        "checkpoints": "number",
+        "checkpointsList": "array",
+        "checkpointsList[]": "object",
+        "checkpointsList[].checkedOutAt": "string",
+        "checkpointsList[].checklist": "null / object",
+        "checkpointsList[].checklist.doorLocked": "boolean",
+        "checkpointsList[].checklist.fireExtinguisherChecked": "boolean",
+        "checkpointsList[].checklist.fireExtinguisherValid": "boolean",
+        "checkpointsList[].checklist.leakageDetected": "boolean",
+        "checkpointsList[].checklist.lightsFunctional": "boolean",
+        "checkpointsList[].gps": "string",
+        "checkpointsList[].guardCheckedIn": "string",
+        "checkpointsList[].id": "string",
+        "checkpointsList[].inspectionLocation": "null / object",
+        "checkpointsList[].inspectionLocation.accuracy": "number",
+        "checkpointsList[].inspectionLocation.latitude": "number",
+        "checkpointsList[].inspectionLocation.longitude": "number",
+        "checkpointsList[].kind": "string",
+        "checkpointsList[].name": "string",
+        "checkpointsList[].notes": "string",
+        "checkpointsList[].photo": "null / string",
+        "checkpointsList[].scannedAt": "null / string",
+        "checkpointsList[].scannedBy": "null / string",
+        "checkpointsList[].scheduledEnd": "string",
+        "checkpointsList[].scheduledStart": "string",
+        "checkpointsList[].status": "string",
+        "checkpointsList[].tagCode": "string",
+        "checkpointsList[].tagType": "string",
+        "checkpointsList[].zone": "string",
+        "completed": "number",
+        "complianceRate": "string",
+        "guard": "string",
+        "guardPhone": "string",
+        "guardRoundStarted": "string",
+        "id": "string / number",
+        "lastScan": "string",
+        "name": "string",
+        "nextDue": "string",
+        "shift": "string",
+        "status": "string",
+        "zone": "string"
+      },
+      "sample": {
+        "assignedGuardId": "Sample assigned guard id",
+        "checkpoints": 1,
+        "checkpointsList": [
+          {
+            "checkedOutAt": "2026-11-27T09:00:00+05:30",
+            "checklist": {
+              "doorLocked": true,
+              "fireExtinguisherChecked": true,
+              "fireExtinguisherValid": true,
+              "leakageDetected": false,
+              "lightsFunctional": true
+            },
+            "gps": "12.9716, 77.5946",
+            "guardCheckedIn": "Sample guard checked in",
+            "id": "CP-101",
+            "inspectionLocation": {
+              "accuracy": 5,
+              "latitude": 12.9716,
+              "longitude": 77.5946
+            },
+            "kind": "Sample kind",
+            "name": "North loading checkpoint",
+            "notes": "Synthetic demo note",
+            "photo": "Sample photo",
+            "scannedAt": "2026-11-27T09:00:00+05:30",
+            "scannedBy": "Sample scanned by",
+            "scheduledEnd": "Sample scheduled end",
+            "scheduledStart": "Sample scheduled start",
+            "status": "open",
+            "tagCode": "FP-58",
+            "tagType": "Sample tag type",
+            "zone": "Sample zone"
+          }
+        ],
+        "completed": 1,
+        "complianceRate": "Sample compliance rate",
+        "guard": "Demo Security Guard",
+        "guardPhone": "+1-202-555-0108",
+        "guardRoundStarted": "Sample guard round started",
+        "id": "RT-102",
+        "lastScan": "2026-11-27T09:00:00+05:30",
+        "name": "North perimeter route",
+        "nextDue": "2026-11-27T09:00:00+05:30",
+        "shift": "Night",
+        "status": "open",
+        "zone": "Sample zone"
+      }
+    },
+    "facilityPoints": {
+      "sourceSection": "shared",
+      "fields": {
+        "id": "string / number",
+        "kind": "string",
+        "name": "string",
+        "zone": "string"
+      },
+      "sample": {
+        "id": "DEMO-FACILITYPOINTS-001",
+        "kind": "Sample kind",
+        "name": "Demo record",
+        "zone": "Sample zone"
+      }
+    },
+    "zoneTimings": {
+      "sourceSection": "shared",
+      "fields": {
+        "id": "string / number",
+        "minutes": "number",
+        "name": "string"
+      },
+      "sample": {
+        "id": "DEMO-ZONETIMINGS-001",
+        "minutes": 1,
+        "name": "Demo record"
+      }
+    },
+    "incidents": {
+      "sourceSection": "shared",
+      "fields": {
+        "actionTaken": "string",
+        "description": "string",
+        "guard": "string",
+        "hasPhoto": "boolean",
+        "hasVideo": "boolean",
+        "hasVoiceNote": "boolean",
+        "id": "string / number",
+        "location": "string",
+        "severity": "string",
+        "status": "string",
+        "time": "string",
+        "type": "string",
+        "voiceNoteDuration": "null / string"
+      },
+      "sample": {
+        "actionTaken": "Sample action taken",
+        "description": "Unauthorized badge attempt",
+        "guard": "Demo Security Guard",
+        "hasPhoto": false,
+        "hasVideo": false,
+        "hasVoiceNote": false,
+        "id": "INC-105",
+        "location": "North entrance",
+        "severity": "medium",
+        "status": "open",
+        "time": "2026-11-27T09:00:00+05:30",
+        "type": "Access control",
+        "voiceNoteDuration": "Sample voice note duration"
+      }
+    },
+    "patrolAlerts": {
+      "sourceSection": "shared",
+      "fields": {
+        "checkpointId": "string",
+        "checkpointName": "string",
+        "guard": "string",
+        "id": "string / number",
+        "routeId": "string",
+        "routeName": "string",
+        "severity": "string",
+        "status": "string",
+        "supervisorAction": "string",
+        "timestamp": "string",
+        "type": "string"
+      },
+      "sample": {
+        "checkpointId": "CP-101",
+        "checkpointName": "North loading checkpoint",
+        "guard": "Demo Security Guard",
+        "id": "PA-100",
+        "routeId": "RT-102",
+        "routeName": "Sample route name",
+        "severity": "medium",
+        "status": "open",
+        "supervisorAction": "Sample supervisor action",
+        "timestamp": "2026-11-27T09:00:00+05:30",
+        "type": "General"
+      }
+    },
+    "sosAlerts": {
+      "sourceSection": "shared",
+      "fields": {
+        "actionTaken": "string",
+        "gps": "string",
+        "guard": "string",
+        "id": "string / number",
+        "location": "string",
+        "reason": "string",
+        "resolvedAt": "string",
+        "responders": "array",
+        "responders[]": "string",
+        "severity": "string",
+        "status": "string",
+        "timestamp": "string",
+        "voiceNote": "string"
+      },
+      "sample": {
+        "actionTaken": "Sample action taken",
+        "gps": "12.9716, 77.5946",
+        "guard": "Demo Security Guard",
+        "id": "DEMO-SOSALERTS-001",
+        "location": "North loading bay",
+        "reason": "Sample reason",
+        "resolvedAt": "2026-11-27T09:00:00+05:30",
+        "responders": [
+          "Sample responders"
+        ],
+        "severity": "medium",
+        "status": "open",
+        "timestamp": "2026-11-27T09:00:00+05:30",
+        "voiceNote": "Sample voice note"
+      }
+    },
+    "shiftHandovers": {
+      "sourceSection": "shared",
+      "fields": {
+        "id": "string / number",
+        "incomingGuard": "string",
+        "keysHandedOver": "string",
+        "outgoingGuard": "string",
+        "perimeterObservations": "string",
+        "radiosTested": "string",
+        "shift": "string",
+        "supervisor": "string",
+        "supervisorStatus": "string",
+        "timestamp": "string"
+      },
+      "sample": {
+        "id": "DEMO-SHIFTHANDOVERS-001",
+        "incomingGuard": "Sample incoming guard",
+        "keysHandedOver": "Sample keys handed over",
+        "outgoingGuard": "Sample outgoing guard",
+        "perimeterObservations": "Sample perimeter observations",
+        "radiosTested": "Sample radios tested",
+        "shift": "Day",
+        "supervisor": "Sample supervisor",
+        "supervisorStatus": "Sample supervisor status",
+        "timestamp": "2026-11-27T09:00:00+05:30"
+      }
+    },
+    "serviceTickets": {
+      "sourceSection": "shared",
+      "fields": {
+        "assetId": "string",
+        "assetName": "string",
+        "assignee": "string",
+        "category": "string",
+        "created": "string",
+        "createdBy": "string",
+        "employeeId": "string",
+        "escalationTier": "string",
+        "faultDescription": "string",
+        "id": "string / number",
+        "laborCost": "number",
+        "lifecycleHistory": "array",
+        "lifecycleHistory[]": "object",
+        "lifecycleHistory[].by": "string",
+        "lifecycleHistory[].notes": "string",
+        "lifecycleHistory[].stage": "string",
+        "lifecycleHistory[].time": "string",
+        "location": "string",
+        "priority": "string",
+        "requesterFeedback": "null / object",
+        "requesterFeedback.comment": "string",
+        "requesterFeedback.rating": "number",
+        "sla": "string",
+        "slaElapsedMinutes": "number",
+        "slaFormatted": "string",
+        "slaTargetMinutes": "number",
+        "spareParts": "array",
+        "spareParts[]": "object",
+        "spareParts[].item": "string",
+        "spareParts[].qty": "number",
+        "spareParts[].unitCost": "number",
+        "status": "string",
+        "title": "string",
+        "totalCost": "number",
+        "vendor": "string"
+      },
+      "sample": {
+        "assetId": "Sample asset id",
+        "assetName": "Sample asset name",
+        "assignee": "Demo Technician",
+        "category": "Operations",
+        "created": "Sample created",
+        "createdBy": "Sample created by",
+        "employeeId": "EMP-DEMO-001",
+        "escalationTier": "Sample escalation tier",
+        "faultDescription": "The loading bay door latch is broken.",
+        "id": "ST-1042",
+        "laborCost": 1,
+        "lifecycleHistory": [
+          {
+            "by": "Sample by",
+            "notes": "Synthetic demo note",
+            "stage": "Sample stage",
+            "time": "2026-11-27T09:00:00+05:30"
+          }
+        ],
+        "location": "North loading bay",
+        "priority": "high",
+        "requesterFeedback": {
+          "comment": "Sample comment",
+          "rating": 5
+        },
+        "sla": "Sample sla",
+        "slaElapsedMinutes": 1,
+        "slaFormatted": "Sample sla formatted",
+        "slaTargetMinutes": 1,
+        "spareParts": [
+          {
+            "item": "Roller door latch",
+            "qty": 1,
+            "unitCost": 1
+          }
+        ],
+        "status": "open",
+        "title": "Loading bay door latch",
+        "totalCost": 1,
+        "vendor": "Sample vendor"
+      }
+    },
+    "customRoles": {
+      "sourceSection": "shared",
+      "fields": {
+        "allowedModules": "array",
+        "allowedModules[]": "string",
+        "avatar": "string",
+        "badge": "string",
+        "category": "string",
+        "description": "string",
+        "id": "string / number",
+        "name": "string",
+        "permissions": "object"
+      },
+      "sample": {
+        "allowedModules": [
+          "Sample allowed modules"
+        ],
+        "avatar": "Sample avatar",
+        "badge": "DEMO-BADGE-001",
+        "category": "Operations",
+        "description": "Sample description",
+        "id": "DEMO-CUSTOMROLES-001",
+        "name": "Demo record",
+        "permissions": {}
+      }
+    },
+    "notifications": {
+      "sourceSection": "shared",
+      "fields": {
+        "id": "string / number",
+        "message": "string",
+        "read": "boolean",
+        "time": "string",
+        "type": "string"
+      },
+      "sample": {
+        "id": "DEMO-NOTIFICATIONS-001",
+        "message": "Sample message",
+        "read": true,
+        "time": "2026-11-27T09:00:00+05:30",
+        "type": "General"
+      }
+    },
+    "auditLogs": {
+      "sourceSection": "shared",
+      "fields": {
+        "action": "string",
+        "endpoint": "string",
+        "hash": "string",
+        "id": "string / number",
+        "ip": "string",
+        "method": "string",
+        "module": "string",
+        "payload": "object",
+        "payload.action": "string",
+        "payload.actionTaken": "string",
+        "payload.approver": "string",
+        "payload.approverNotes": "string",
+        "payload.assignedTo": "string",
+        "payload.badge": "string",
+        "payload.badgeId": "string",
+        "payload.belongingsVerified": "boolean",
+        "payload.callType": "string",
+        "payload.callerCompany": "string",
+        "payload.callerName": "string",
+        "payload.category": "string",
+        "payload.checklist": "object",
+        "payload.checklist.doorsLocked": "boolean",
+        "payload.checklist.emergencyLightsActive": "boolean",
+        "payload.checklist.fireExtinguisherValid": "boolean",
+        "payload.checkpointId": "string",
+        "payload.checks": "array",
+        "payload.checks[]": "string",
+        "payload.company": "string",
+        "payload.contractor": "string",
+        "payload.email": "string",
+        "payload.gate": "string",
+        "payload.gps": "string",
+        "payload.guard": "string",
+        "payload.host": "string",
+        "payload.id": "string",
+        "payload.laptopDeclared": "boolean",
+        "payload.level": "number",
+        "payload.location": "string",
+        "payload.message": "string",
+        "payload.nextStage": "string",
+        "payload.notes": "string",
+        "payload.overrideBy": "string",
+        "payload.passId": "string",
+        "payload.permitId": "string",
+        "payload.phone": "string",
+        "payload.phoneSearched": "string",
+        "payload.pmId": "string",
+        "payload.priority": "string",
+        "payload.purpose": "string",
+        "payload.qrData": "string",
+        "payload.reason": "string",
+        "payload.recipient": "string",
+        "payload.resolvedBy": "string",
+        "payload.responders": "array",
+        "payload.responders[]": "string",
+        "payload.routeId": "string",
+        "payload.scanType": "string",
+        "payload.severity": "string",
+        "payload.status": "string",
+        "payload.subject": "string",
+        "payload.targetRole": "string",
+        "payload.ticketId": "string",
+        "payload.timestamp": "string",
+        "payload.type": "string",
+        "payload.user": "string",
+        "payload.validHours": "string",
+        "payload.vehicleNo": "string",
+        "payload.visitorId": "string",
+        "payload.visitorName": "string",
+        "payload.voiceNote": "string",
+        "payload.watchlistCategory": "string",
+        "role": "string",
+        "severity": "string",
+        "status": "number",
+        "statusText": "string",
+        "terminal": "string",
+        "timestamp": "string",
+        "user": "string"
+      },
+      "sample": {
+        "action": "Sample action",
+        "endpoint": "Sample endpoint",
+        "hash": "Sample hash",
+        "id": "DEMO-AUDITLOGS-001",
+        "ip": "192.0.2.10",
+        "method": "GET",
+        "module": "Sample module",
+        "payload": {
+          "action": "Sample action",
+          "actionTaken": "Sample action taken",
+          "approver": "Demo Approver",
+          "approverNotes": "Sample approver notes",
+          "assignedTo": "Sample assigned to",
+          "badge": "DEMO-BADGE-001",
+          "badgeId": "Sample badge id",
+          "belongingsVerified": true,
+          "callType": "Sample call type",
+          "callerCompany": "Sample caller company",
+          "callerName": "Sample caller name",
+          "category": "Operations",
+          "checklist": {
+            "doorsLocked": true,
+            "emergencyLightsActive": true,
+            "fireExtinguisherValid": true
+          },
+          "checkpointId": "Sample checkpoint id",
+          "checks": [
+            "Sample checks"
+          ],
+          "company": "Sample company",
+          "contractor": "Sample contractor",
+          "email": "sample@example.invalid",
+          "gate": "North Gate",
+          "gps": "12.9716, 77.5946",
+          "guard": "Demo Security Guard",
+          "host": "Priya Shah",
+          "id": "DEMO-AUDITLOGS-001",
+          "laptopDeclared": true,
+          "level": 1,
+          "location": "North loading bay",
+          "message": "Sample message",
+          "nextStage": "Sample next stage",
+          "notes": "Synthetic demo note",
+          "overrideBy": "Sample override by",
+          "passId": "Sample pass id",
+          "permitId": "Sample permit id",
+          "phone": "+1-202-555-0108",
+          "phoneSearched": "+1-202-555-0108",
+          "pmId": "Sample pm id",
+          "priority": "medium",
+          "purpose": "Sample purpose",
+          "qrData": "Sample qr data",
+          "reason": "Sample reason",
+          "recipient": "Sample recipient",
+          "resolvedBy": "Sample resolved by",
+          "responders": [
+            "Sample responders"
+          ],
+          "routeId": "Sample route id",
+          "scanType": "Sample scan type",
+          "severity": "medium",
+          "status": "open",
+          "subject": "Sample subject",
+          "targetRole": "Sample target role",
+          "ticketId": "Sample ticket id",
+          "timestamp": "2026-11-27T09:00:00+05:30",
+          "type": "General",
+          "user": "Sample user",
+          "validHours": "Sample valid hours",
+          "vehicleNo": "KA 01 DM 0001",
+          "visitorId": "Sample visitor id",
+          "visitorName": "Sample visitor name",
+          "voiceNote": "Sample voice note",
+          "watchlistCategory": "Sample watchlist category"
+        },
+        "role": "Technician",
+        "severity": "medium",
+        "status": 200,
+        "statusText": "Sample status text",
+        "terminal": "Sample terminal",
+        "timestamp": "2026-11-27T09:00:00+05:30",
+        "user": "Sample user"
+      }
+    },
+    "assets": {
+      "sourceSection": "session-register",
+      "fields": {
+        "amcExpiry": "string",
+        "amcVendor": "string",
+        "category": "string",
+        "custodian": "string",
+        "custodianPhone": "string",
+        "department": "string",
+        "downtimeHours": "number",
+        "id": "string / number",
+        "location": "string",
+        "maintenanceCost": "number",
+        "movementHistory": "array",
+        "movementHistory[]": "object",
+        "movementHistory[].date": "string",
+        "movementHistory[].ref": "string",
+        "movementHistory[].returnDue": "string",
+        "movementHistory[].to": "string",
+        "movementHistory[].type": "string",
+        "name": "string",
+        "purchaseCost": "number",
+        "purchaseDate": "string",
+        "qrTag": "string",
+        "status": "string",
+        "subCategory": "string",
+        "vendor": "string",
+        "warrantyExpiry": "string"
+      },
+      "sample": {
+        "amcExpiry": "2026-11-27",
+        "amcVendor": "Sample amc vendor",
+        "category": "Operations",
+        "custodian": "Sample custodian",
+        "custodianPhone": "+1-202-555-0108",
+        "department": "Facilities",
+        "downtimeHours": 1,
+        "id": "DEMO-ASSETS-001",
+        "location": "North loading bay",
+        "maintenanceCost": 1,
+        "movementHistory": [
+          {
+            "date": "2026-11-27",
+            "ref": "DEMO-ASSETS-001",
+            "returnDue": "Sample return due",
+            "to": "Sample to",
+            "type": "General"
+          }
+        ],
+        "name": "Demo record",
+        "purchaseCost": 1,
+        "purchaseDate": "2026-11-27",
+        "qrTag": "Sample qr tag",
+        "status": "open",
+        "subCategory": "Sample sub category",
+        "vendor": "Sample vendor",
+        "warrantyExpiry": "2026-11-27"
+      }
+    },
+    "initialCallEnquiries": {
+      "sourceSection": "session-register",
+      "fields": {
+        "assignedTo": "string",
+        "callType": "string",
+        "callerCompany": "string",
+        "callerName": "string",
+        "category": "string",
+        "id": "string / number",
+        "notes": "string",
+        "phone": "string",
+        "priority": "string",
+        "purpose": "string",
+        "status": "string",
+        "timestamp": "string"
+      },
+      "sample": {
+        "assignedTo": "Sample assigned to",
+        "callType": "Sample call type",
+        "callerCompany": "Sample caller company",
+        "callerName": "Sample caller name",
+        "category": "Operations",
+        "id": "DEMO-INITIALCALLENQUIRIES-001",
+        "notes": "Synthetic demo note",
+        "phone": "+1-202-555-0108",
+        "priority": "medium",
+        "purpose": "Sample purpose",
+        "status": "open",
+        "timestamp": "2026-11-27T09:00:00+05:30"
+      }
+    },
+    "initialCustomRegisters": {
+      "sourceSection": "session-register",
+      "fields": {
+        "columns": "array",
+        "columns[]": "string",
+        "description": "string",
+        "id": "string / number",
+        "name": "string",
+        "records": "array",
+        "records[]": "object",
+        "records[].col1": "string",
+        "records[].col2": "string",
+        "records[].col3": "string",
+        "records[].col4": "string",
+        "records[].col5": "string",
+        "records[].col6": "string",
+        "records[].col7": "string",
+        "records[].id": "string"
+      },
+      "sample": {
+        "columns": [
+          "Sample columns"
+        ],
+        "description": "Sample description",
+        "id": "DEMO-INITIALCUSTOMREGISTERS-001",
+        "name": "Demo record",
+        "records": [
+          {
+            "col1": "Sample col1",
+            "col2": "Sample col2",
+            "col3": "Sample col3",
+            "col4": "Sample col4",
+            "col5": "Sample col5",
+            "col6": "Sample col6",
+            "col7": "Sample col7",
+            "id": "DEMO-INITIALCUSTOMREGISTERS-001"
+          }
+        ]
+      }
+    },
+    "initialFrontOfficeConsumables": {
+      "sourceSection": "session-register",
+      "fields": {
+        "category": "string",
+        "id": "string / number",
+        "item": "string",
+        "lastIssued": "string",
+        "reorderLevel": "number",
+        "status": "string",
+        "stockAvailable": "number",
+        "stockIssued": "number",
+        "stockTotal": "number",
+        "unit": "string"
+      },
+      "sample": {
+        "category": "Operations",
+        "id": "DEMO-INITIALFRONTOFFICECONSUMABLES-001",
+        "item": "Sample item",
+        "lastIssued": "Sample last issued",
+        "reorderLevel": 1,
+        "status": "open",
+        "stockAvailable": 1,
+        "stockIssued": 1,
+        "stockTotal": 1,
+        "unit": "pcs"
+      }
+    },
+    "initialKeyRegister": {
+      "sourceSection": "session-register",
+      "fields": {
+        "category": "string",
+        "contact": "string",
+        "expectedReturn": "string",
+        "id": "string / number",
+        "issuedAt": "string",
+        "issuedBy": "string",
+        "issuedTo": "string",
+        "keyName": "string",
+        "keyNumber": "string",
+        "purpose": "string",
+        "returnedAt": "string",
+        "status": "string"
+      },
+      "sample": {
+        "category": "Operations",
+        "contact": "+1-202-555-0108",
+        "expectedReturn": "Sample expected return",
+        "id": "DEMO-INITIALKEYREGISTER-001",
+        "issuedAt": "2026-11-27T09:00:00+05:30",
+        "issuedBy": "Sample issued by",
+        "issuedTo": "Sample issued to",
+        "keyName": "Sample key name",
+        "keyNumber": "Sample key number",
+        "purpose": "Sample purpose",
+        "returnedAt": "2026-11-27T09:00:00+05:30",
+        "status": "open"
+      }
+    },
+    "initialLostAndFound": {
+      "sourceSection": "session-register",
+      "fields": {
+        "category": "string",
+        "claimStatus": "string",
+        "claimedBy": "null / string",
+        "foundDate": "string",
+        "handedOverAt": "null / string",
+        "id": "string / number",
+        "item": "string",
+        "locationFound": "string",
+        "turnedInBy": "string",
+        "verificationNote": "null / string"
+      },
+      "sample": {
+        "category": "Operations",
+        "claimStatus": "Sample claim status",
+        "claimedBy": "Sample claimed by",
+        "foundDate": "2026-11-27",
+        "handedOverAt": "2026-11-27T09:00:00+05:30",
+        "id": "DEMO-INITIALLOSTANDFOUND-001",
+        "item": "Sample item",
+        "locationFound": "Sample location found",
+        "turnedInBy": "Sample turned in by",
+        "verificationNote": "Sample verification note"
+      }
+    },
+    "preventiveMaintenance": {
+      "sourceSection": "session-register",
+      "fields": {
+        "assetId": "string",
+        "assetName": "string",
+        "checklist": "array",
+        "checklist[]": "string",
+        "frequency": "string",
+        "id": "string / number",
+        "lastService": "string",
+        "nextDue": "string",
+        "scheduleName": "string",
+        "status": "string",
+        "vendor": "string"
+      },
+      "sample": {
+        "assetId": "Sample asset id",
+        "assetName": "Sample asset name",
+        "checklist": [
+          "Sample checklist"
+        ],
+        "frequency": "Sample frequency",
+        "id": "DEMO-PREVENTIVEMAINTENANCE-001",
+        "lastService": "Sample last service",
+        "nextDue": "2026-11-27T09:00:00+05:30",
+        "scheduleName": "Sample schedule name",
+        "status": "open",
+        "vendor": "Sample vendor"
+      }
+    },
+    "reportsCatalog": {
+      "sourceSection": "session-register",
+      "fields": {
+        "code": "string",
+        "description": "string",
+        "format": "array",
+        "format[]": "string",
+        "frequency": "string",
+        "id": "string / number",
+        "lastGenerated": "string",
+        "module": "string",
+        "title": "string"
+      },
+      "sample": {
+        "code": "Sample code",
+        "description": "Sample description",
+        "format": [
+          "Sample format"
+        ],
+        "frequency": "Sample frequency",
+        "id": "DEMO-REPORTSCATALOG-001",
+        "lastGenerated": "Sample last generated",
+        "module": "Sample module",
+        "title": "Sample title"
+      }
+    },
+    "gateActivity": {
+      "sourceSection": "seed-or-dashboard",
+      "fields": {
+        "hour": "string",
+        "inward": "number",
+        "outward": "number"
+      },
+      "sample": {
+        "hour": "Sample hour",
+        "inward": 1,
+        "outward": 1
+      }
+    },
+    "initialContractorCompanies": {
+      "sourceSection": "seed-or-dashboard",
+      "fields": {
+        "activeWorkOrders": "array",
+        "activeWorkOrders[]": "string",
+        "allocatedHeadcount": "number",
+        "complianceScore": "number",
+        "email": "string",
+        "esiRegistration": "object",
+        "esiRegistration.code": "string",
+        "esiRegistration.status": "string",
+        "id": "string / number",
+        "insurance": "object",
+        "insurance.expiry": "string",
+        "insurance.policy": "string",
+        "insurance.status": "string",
+        "insurance.type": "string",
+        "labourLicence": "object",
+        "labourLicence.number": "string",
+        "labourLicence.status": "string",
+        "labourLicence.validity": "string",
+        "name": "string",
+        "pfRegistration": "object",
+        "pfRegistration.code": "string",
+        "pfRegistration.lastChallanMonth": "string",
+        "pfRegistration.status": "string",
+        "phone": "string",
+        "presentToday": "number",
+        "spoc": "string",
+        "vendorCode": "string"
+      },
+      "sample": {
+        "activeWorkOrders": [
+          "Sample active work orders"
+        ],
+        "allocatedHeadcount": 1,
+        "complianceScore": 96,
+        "email": "sample@example.invalid",
+        "esiRegistration": {
+          "code": "Sample code",
+          "status": "open"
+        },
+        "id": "DEMO-INITIALCONTRACTORCOMPANIES-001",
+        "insurance": {
+          "expiry": "2026-11-27",
+          "policy": "Sample policy",
+          "status": "open",
+          "type": "General"
+        },
+        "labourLicence": {
+          "number": "Sample number",
+          "status": "open",
+          "validity": "2026-11-27"
+        },
+        "name": "Demo record",
+        "pfRegistration": {
+          "code": "Sample code",
+          "lastChallanMonth": "Sample last challan month",
+          "status": "open"
+        },
+        "phone": "+1-202-555-0108",
+        "presentToday": 1,
+        "spoc": "Sample spoc",
+        "vendorCode": "Sample vendor code"
+      }
+    },
+    "initialContractorTools": {
+      "sourceSection": "seed-or-dashboard",
+      "fields": {
+        "calibrationExpiry": "string",
+        "contractor": "string",
+        "declaredBy": "string",
+        "description": "string",
+        "electricalTag": "string",
+        "entryDate": "string",
+        "expectedExitDate": "string",
+        "id": "string / number",
+        "rgpNumber": "string",
+        "serialNumber": "string",
+        "status": "string",
+        "workOrder": "string"
+      },
+      "sample": {
+        "calibrationExpiry": "2026-11-27",
+        "contractor": "Sample contractor",
+        "declaredBy": "Sample declared by",
+        "description": "Sample description",
+        "electricalTag": "Sample electrical tag",
+        "entryDate": "2026-11-27",
+        "expectedExitDate": "2026-11-27",
+        "id": "DEMO-INITIALCONTRACTORTOOLS-001",
+        "rgpNumber": "Sample rgp number",
+        "serialNumber": "Sample serial number",
+        "status": "open",
+        "workOrder": "WO-314"
+      }
+    },
+    "materialMovements": {
+      "sourceSection": "seed-or-dashboard",
+      "fields": {
+        "approvalMatrix": "string",
+        "challanNo": "string",
+        "description": "string",
+        "discrepancyDetails": "string",
+        "driverName": "string",
+        "erpSync": "object",
+        "erpSync.sapDocNo": "string",
+        "erpSync.status": "string",
+        "erpSync.timestamp": "string",
+        "ewayBillNo": "string",
+        "gate": "string",
+        "grnNumber": "string",
+        "id": "string / number",
+        "invoiceNo": "string",
+        "items": "array",
+        "items[]": "object",
+        "items[].approxValue": "number",
+        "items[].batchNo": "string",
+        "items[].id": "string",
+        "items[].lotNo": "string",
+        "items[].name": "string",
+        "items[].qtyReceived": "number",
+        "items[].qtySent": "number",
+        "items[].returnedDate": "null / string",
+        "items[].serialNo": "string",
+        "items[].status": "string",
+        "items[].unit": "string",
+        "outwardSubType": "null / string",
+        "partialReturnLogs": "array",
+        "partialReturnLogs[]": "object",
+        "partialReturnLogs[].gate": "string",
+        "partialReturnLogs[].guard": "string",
+        "partialReturnLogs[].itemsReceived": "string",
+        "partialReturnLogs[].pendingCount": "number",
+        "partialReturnLogs[].remarks": "string",
+        "partialReturnLogs[].timestamp": "string",
+        "partialReturnSummary": "string",
+        "photosAttached": "number",
+        "po": "string",
+        "qty": "string",
+        "receiver": "string",
+        "returnDate": "null / string",
+        "status": "string",
+        "totalValue": "number",
+        "transporter": "string",
+        "type": "string",
+        "vehicleNo": "string",
+        "vendor": "string",
+        "weighbridge": "null / object",
+        "weighbridge.grossWeight": "string",
+        "weighbridge.netWeight": "string",
+        "weighbridge.tareWeight": "string",
+        "weighbridge.ticketNo": "string",
+        "weighbridge.timestamp": "string"
+      },
+      "sample": {
+        "approvalMatrix": "Sample approval matrix",
+        "challanNo": "Sample challan no",
+        "description": "Sample description",
+        "discrepancyDetails": "Sample discrepancy details",
+        "driverName": "Sample driver name",
+        "erpSync": {
+          "sapDocNo": "Sample sap doc no",
+          "status": "open",
+          "timestamp": "2026-11-27T09:00:00+05:30"
+        },
+        "ewayBillNo": "Sample eway bill no",
+        "gate": "North Gate",
+        "grnNumber": "Sample grn number",
+        "id": "DEMO-MATERIALMOVEMENTS-001",
+        "invoiceNo": "Sample invoice no",
+        "items": [
+          {
+            "approxValue": 1,
+            "batchNo": "Sample batch no",
+            "id": "DEMO-MATERIALMOVEMENTS-001",
+            "lotNo": "Sample lot no",
+            "name": "Demo record",
+            "qtyReceived": 1,
+            "qtySent": 1,
+            "returnedDate": "2026-11-27",
+            "serialNo": "Sample serial no",
+            "status": "open",
+            "unit": "pcs"
+          }
+        ],
+        "outwardSubType": "Sample outward sub type",
+        "partialReturnLogs": [
+          {
+            "gate": "North Gate",
+            "guard": "Demo Security Guard",
+            "itemsReceived": "Sample items received",
+            "pendingCount": 1,
+            "remarks": "Sample remarks",
+            "timestamp": "2026-11-27T09:00:00+05:30"
+          }
+        ],
+        "partialReturnSummary": "Sample partial return summary",
+        "photosAttached": 1,
+        "po": "Sample po",
+        "qty": "Sample qty",
+        "receiver": "Sample receiver",
+        "returnDate": "2026-11-27",
+        "status": "open",
+        "totalValue": 1,
+        "transporter": "Sample transporter",
+        "type": "General",
+        "vehicleNo": "KA 01 DM 0001",
+        "vendor": "Sample vendor",
+        "weighbridge": {
+          "grossWeight": "Sample gross weight",
+          "netWeight": "Sample net weight",
+          "tareWeight": "Sample tare weight",
+          "ticketNo": "Sample ticket no",
+          "timestamp": "2026-11-27T09:00:00+05:30"
+        }
+      }
+    },
+    "meetingRooms": {
+      "sourceSection": "seed-or-dashboard",
+      "fields": {
+        "bookedBy": "string",
+        "calendarSync": "string",
+        "capacity": "number",
+        "current": "string",
+        "features": "array",
+        "features[]": "string",
+        "floor": "string",
+        "linkedVisitors": "array",
+        "linkedVisitors[]": "string",
+        "name": "string",
+        "next": "string",
+        "status": "string"
+      },
+      "sample": {
+        "bookedBy": "Sample booked by",
+        "calendarSync": "Sample calendar sync",
+        "capacity": 8,
+        "current": "Sample current",
+        "features": [
+          "Sample features"
+        ],
+        "floor": "Sample floor",
+        "linkedVisitors": [
+          "Sample linked visitors"
+        ],
+        "name": "Demo record",
+        "next": "Sample next",
+        "status": "open"
+      }
+    },
+    "patrolRoutes": {
+      "sourceSection": "seed-or-dashboard",
+      "fields": {
+        "checkpoints": "number",
+        "checkpointsList": "array",
+        "checkpointsList[]": "object",
+        "checkpointsList[].checklist": "null / object",
+        "checkpointsList[].checklist.doorLocked": "boolean",
+        "checkpointsList[].checklist.fireExtinguisherChecked": "boolean",
+        "checkpointsList[].checklist.leakageDetected": "boolean",
+        "checkpointsList[].checklist.lightsFunctional": "boolean",
+        "checkpointsList[].gps": "string",
+        "checkpointsList[].id": "string",
+        "checkpointsList[].name": "string",
+        "checkpointsList[].notes": "string",
+        "checkpointsList[].photo": "null / string",
+        "checkpointsList[].scannedAt": "null / string",
+        "checkpointsList[].scannedBy": "null / string",
+        "checkpointsList[].status": "string",
+        "checkpointsList[].tagCode": "string",
+        "checkpointsList[].tagType": "string",
+        "completed": "number",
+        "complianceRate": "string",
+        "guard": "string",
+        "guardPhone": "string",
+        "id": "string / number",
+        "lastScan": "string",
+        "name": "string",
+        "nextDue": "string",
+        "shift": "string",
+        "status": "string",
+        "zone": "string"
+      },
+      "sample": {
+        "checkpoints": 1,
+        "checkpointsList": [
+          {
+            "checklist": {
+              "doorLocked": true,
+              "fireExtinguisherChecked": true,
+              "leakageDetected": false,
+              "lightsFunctional": true
+            },
+            "gps": "12.9716, 77.5946",
+            "id": "DEMO-PATROLROUTES-001",
+            "name": "Demo record",
+            "notes": "Synthetic demo note",
+            "photo": "Sample photo",
+            "scannedAt": "2026-11-27T09:00:00+05:30",
+            "scannedBy": "Sample scanned by",
+            "status": "open",
+            "tagCode": "Sample tag code",
+            "tagType": "Sample tag type"
+          }
+        ],
+        "completed": 1,
+        "complianceRate": "Sample compliance rate",
+        "guard": "Demo Security Guard",
+        "guardPhone": "+1-202-555-0108",
+        "id": "DEMO-PATROLROUTES-001",
+        "lastScan": "2026-11-27T09:00:00+05:30",
+        "name": "Demo record",
+        "nextDue": "2026-11-27T09:00:00+05:30",
+        "shift": "Day",
+        "status": "open",
+        "zone": "Sample zone"
+      }
+    },
+    "recentVisitors": {
+      "sourceSection": "seed-or-dashboard",
+      "fields": {
+        "auditScope": "string",
+        "badge": "string",
+        "category": "string",
+        "checkIn": "string",
+        "company": "string",
+        "deliveryChallan": "string",
+        "escort": "string",
+        "expectedOut": "string",
+        "groupMembers": "array",
+        "groupMembers[]": "string",
+        "host": "string",
+        "id": "string / number",
+        "interviewerPanel": "string",
+        "inviteLink": "string",
+        "isOverstay": "boolean",
+        "isReturning": "boolean",
+        "laptopDeclared": "boolean",
+        "laptopSerial": "string",
+        "name": "string",
+        "ndaSigned": "boolean",
+        "overstayDuration": "string",
+        "packagesCount": "number",
+        "parkingBay": "string",
+        "permittedZones": "string",
+        "phone": "string",
+        "photo": "workflow-dependent",
+        "position": "string",
+        "previousVisits": "number",
+        "protocolOfficer": "string",
+        "resumeVerified": "boolean",
+        "safetyInduction": "string",
+        "status": "string",
+        "storageMedia": "string",
+        "toolsDeclared": "string",
+        "vehicleNo": "string",
+        "visitType": "string",
+        "workOrder": "string"
+      },
+      "sample": {
+        "auditScope": "Sample audit scope",
+        "badge": "DEMO-BADGE-001",
+        "category": "Operations",
+        "checkIn": "2026-11-27T09:00:00+05:30",
+        "company": "Sample company",
+        "deliveryChallan": "Sample delivery challan",
+        "escort": "Sample escort",
+        "expectedOut": "2026-11-27",
+        "groupMembers": [
+          "Sample group members"
+        ],
+        "host": "Priya Shah",
+        "id": "DEMO-RECENTVISITORS-001",
+        "interviewerPanel": "Sample interviewer panel",
+        "inviteLink": "https://example.invalid/demo",
+        "isOverstay": false,
+        "isReturning": false,
+        "laptopDeclared": true,
+        "laptopSerial": "Sample laptop serial",
+        "name": "Demo record",
+        "ndaSigned": true,
+        "overstayDuration": "Sample overstay duration",
+        "packagesCount": 1,
+        "parkingBay": "Sample parking bay",
+        "permittedZones": "Sample permitted zones",
+        "phone": "+1-202-555-0108",
+        "photo": "Sample photo",
+        "position": "Sample position",
+        "previousVisits": 1,
+        "protocolOfficer": "Sample protocol officer",
+        "resumeVerified": true,
+        "safetyInduction": "Sample safety induction",
+        "status": "open",
+        "storageMedia": "Sample storage media",
+        "toolsDeclared": "Sample tools declared",
+        "vehicleNo": "KA 01 DM 0001",
+        "visitType": "Sample visit type",
+        "workOrder": "WO-314"
+      }
+    },
+    "visitorTrend": {
+      "sourceSection": "seed-or-dashboard",
+      "fields": {
+        "day": "string",
+        "preRegistered": "number",
+        "visitors": "number"
+      },
+      "sample": {
+        "day": "Sample day",
+        "preRegistered": 1,
+        "visitors": 1
+      }
+    },
+    "visitorsByCategory": {
+      "sourceSection": "seed-or-dashboard",
+      "fields": {
+        "color": "string",
+        "name": "string",
+        "value": "number"
+      },
+      "sample": {
+        "color": "Sample color",
+        "name": "Demo record",
+        "value": 1
+      }
+    },
+    "ALL_ROLES": {
+      "sourceSection": "client-model",
+      "fields": {
+        "allowedModules": "array",
+        "allowedModules[]": "string",
+        "avatar": "string",
+        "badge": "string",
+        "category": "string",
+        "description": "string",
+        "id": "string",
+        "name": "string"
+      },
+      "sample": {
+        "allowedModules": [
+          "Sample allowed modules",
+          "visitors"
+        ],
+        "avatar": "Sample avatar",
+        "badge": "DEMO-BADGE-001",
+        "category": "Operations",
+        "description": "Sample description",
+        "id": "receptionist",
+        "name": "Receptionist"
+      }
+    },
+    "INITIAL_USERS": {
+      "sourceSection": "client-model",
+      "fields": {
+        "dept": "string",
+        "email": "string",
+        "gate": "string",
+        "id": "string",
+        "name": "string",
+        "phone": "string",
+        "pin": "string",
+        "role": "string",
+        "roleId": "string",
+        "status": "string"
+      },
+      "sample": {
+        "dept": "Sample dept",
+        "email": "sample@example.invalid",
+        "gate": "North Gate",
+        "id": "DEMO-USER-001",
+        "name": "Demo User",
+        "phone": "+1-202-555-0108",
+        "pin": "INVALID-DEMO-PIN",
+        "role": "Receptionist",
+        "roleId": "receptionist",
+        "status": "open"
+      }
+    },
+    "INITIAL_PERMISSIONS": {
+      "sourceSection": "client-model",
+      "fields": {
+        "contractor-supervisor": "object",
+        "contractor-supervisor.assets": "array",
+        "contractor-supervisor.audit": "array",
+        "contractor-supervisor.contractors": "array",
+        "contractor-supervisor.contractors[]": "string",
+        "contractor-supervisor.gatePass": "array",
+        "contractor-supervisor.gatePass[]": "string",
+        "contractor-supervisor.materials": "array",
+        "contractor-supervisor.patrolling": "array",
+        "contractor-supervisor.reception": "array",
+        "contractor-supervisor.settings": "array",
+        "contractor-supervisor.visitors": "array",
+        "department-approver": "object",
+        "department-approver.assets": "array",
+        "department-approver.assets[]": "string",
+        "department-approver.audit": "array",
+        "department-approver.audit[]": "string",
+        "department-approver.contractors": "array",
+        "department-approver.contractors[]": "string",
+        "department-approver.gatePass": "array",
+        "department-approver.gatePass[]": "string",
+        "department-approver.materials": "array",
+        "department-approver.materials[]": "string",
+        "department-approver.patrolling": "array",
+        "department-approver.reception": "array",
+        "department-approver.reception[]": "string",
+        "department-approver.settings": "array",
+        "department-approver.visitors": "array",
+        "department-approver.visitors[]": "string",
+        "ehs-officer": "object",
+        "ehs-officer.assets": "array",
+        "ehs-officer.assets[]": "string",
+        "ehs-officer.audit": "array",
+        "ehs-officer.audit[]": "string",
+        "ehs-officer.contractors": "array",
+        "ehs-officer.contractors[]": "string",
+        "ehs-officer.gatePass": "array",
+        "ehs-officer.gatePass[]": "string",
+        "ehs-officer.materials": "array",
+        "ehs-officer.materials[]": "string",
+        "ehs-officer.patrolling": "array",
+        "ehs-officer.patrolling[]": "string",
+        "ehs-officer.reception": "array",
+        "ehs-officer.settings": "array",
+        "ehs-officer.visitors": "array",
+        "ehs-officer.visitors[]": "string",
+        "employee": "object",
+        "employee.assets": "array",
+        "employee.assets[]": "string",
+        "employee.audit": "array",
+        "employee.contractors": "array",
+        "employee.gatePass": "array",
+        "employee.gatePass[]": "string",
+        "employee.materials": "array",
+        "employee.materials[]": "string",
+        "employee.patrolling": "array",
+        "employee.reception": "array",
+        "employee.reception[]": "string",
+        "employee.settings": "array",
+        "employee.visitors": "array",
+        "employee.visitors[]": "string",
+        "management": "object",
+        "management.assets": "array",
+        "management.assets[]": "string",
+        "management.audit": "array",
+        "management.audit[]": "string",
+        "management.contractors": "array",
+        "management.contractors[]": "string",
+        "management.gatePass": "array",
+        "management.gatePass[]": "string",
+        "management.materials": "array",
+        "management.materials[]": "string",
+        "management.patrolling": "array",
+        "management.patrolling[]": "string",
+        "management.reception": "array",
+        "management.reception[]": "string",
+        "management.settings": "array",
+        "management.settings[]": "string",
+        "management.visitors": "array",
+        "management.visitors[]": "string",
+        "receptionist": "object",
+        "receptionist.assets": "array",
+        "receptionist.assets[]": "string",
+        "receptionist.audit": "array",
+        "receptionist.contractors": "array",
+        "receptionist.contractors[]": "string",
+        "receptionist.gatePass": "array",
+        "receptionist.gatePass[]": "string",
+        "receptionist.materials": "array",
+        "receptionist.patrolling": "array",
+        "receptionist.reception": "array",
+        "receptionist.reception[]": "string",
+        "receptionist.settings": "array",
+        "receptionist.visitors": "array",
+        "receptionist.visitors[]": "string",
+        "security-guard": "object",
+        "security-guard.assets": "array",
+        "security-guard.assets[]": "string",
+        "security-guard.audit": "array",
+        "security-guard.contractors": "array",
+        "security-guard.contractors[]": "string",
+        "security-guard.gatePass": "array",
+        "security-guard.gatePass[]": "string",
+        "security-guard.materials": "array",
+        "security-guard.materials[]": "string",
+        "security-guard.patrolling": "array",
+        "security-guard.patrolling[]": "string",
+        "security-guard.reception": "array",
+        "security-guard.settings": "array",
+        "security-guard.visitors": "array",
+        "security-guard.visitors[]": "string",
+        "security-supervisor": "object",
+        "security-supervisor.assets": "array",
+        "security-supervisor.assets[]": "string",
+        "security-supervisor.audit": "array",
+        "security-supervisor.audit[]": "string",
+        "security-supervisor.contractors": "array",
+        "security-supervisor.contractors[]": "string",
+        "security-supervisor.gatePass": "array",
+        "security-supervisor.gatePass[]": "string",
+        "security-supervisor.materials": "array",
+        "security-supervisor.materials[]": "string",
+        "security-supervisor.patrolling": "array",
+        "security-supervisor.patrolling[]": "string",
+        "security-supervisor.reception": "array",
+        "security-supervisor.reception[]": "string",
+        "security-supervisor.settings": "array",
+        "security-supervisor.visitors": "array",
+        "security-supervisor.visitors[]": "string",
+        "site-admin": "object",
+        "site-admin.assets": "array",
+        "site-admin.assets[]": "string",
+        "site-admin.audit": "array",
+        "site-admin.audit[]": "string",
+        "site-admin.contractors": "array",
+        "site-admin.contractors[]": "string",
+        "site-admin.gatePass": "array",
+        "site-admin.gatePass[]": "string",
+        "site-admin.materials": "array",
+        "site-admin.materials[]": "string",
+        "site-admin.patrolling": "array",
+        "site-admin.patrolling[]": "string",
+        "site-admin.reception": "array",
+        "site-admin.reception[]": "string",
+        "site-admin.settings": "array",
+        "site-admin.settings[]": "string",
+        "site-admin.visitors": "array",
+        "site-admin.visitors[]": "string",
+        "stores": "object",
+        "stores.assets": "array",
+        "stores.assets[]": "string",
+        "stores.audit": "array",
+        "stores.contractors": "array",
+        "stores.contractors[]": "string",
+        "stores.gatePass": "array",
+        "stores.gatePass[]": "string",
+        "stores.materials": "array",
+        "stores.materials[]": "string",
+        "stores.patrolling": "array",
+        "stores.reception": "array",
+        "stores.settings": "array",
+        "stores.visitors": "array",
+        "super-admin": "object",
+        "super-admin.assets": "array",
+        "super-admin.assets[]": "string",
+        "super-admin.audit": "array",
+        "super-admin.audit[]": "string",
+        "super-admin.contractors": "array",
+        "super-admin.contractors[]": "string",
+        "super-admin.gatePass": "array",
+        "super-admin.gatePass[]": "string",
+        "super-admin.materials": "array",
+        "super-admin.materials[]": "string",
+        "super-admin.patrolling": "array",
+        "super-admin.patrolling[]": "string",
+        "super-admin.reception": "array",
+        "super-admin.reception[]": "string",
+        "super-admin.settings": "array",
+        "super-admin.settings[]": "string",
+        "super-admin.visitors": "array",
+        "super-admin.visitors[]": "string",
+        "technician": "object",
+        "technician.assets": "array",
+        "technician.assets[]": "string",
+        "technician.audit": "array",
+        "technician.contractors": "array",
+        "technician.gatePass": "array",
+        "technician.gatePass[]": "string",
+        "technician.materials": "array",
+        "technician.patrolling": "array",
+        "technician.reception": "array",
+        "technician.settings": "array",
+        "technician.visitors": "array"
+      },
+      "sample": {
+        "contractor-supervisor": {
+          "assets": [],
+          "audit": [],
+          "contractors": [
+            "view"
+          ],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [],
+          "patrolling": [],
+          "reception": [],
+          "settings": [],
+          "visitors": []
+        },
+        "department-approver": {
+          "assets": [
+            "view"
+          ],
+          "audit": [
+            "view"
+          ],
+          "contractors": [
+            "view"
+          ],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [
+            "view"
+          ],
+          "patrolling": [],
+          "reception": [
+            "view"
+          ],
+          "settings": [],
+          "visitors": [
+            "view"
+          ]
+        },
+        "ehs-officer": {
+          "assets": [
+            "view"
+          ],
+          "audit": [
+            "view"
+          ],
+          "contractors": [
+            "view"
+          ],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [
+            "view"
+          ],
+          "patrolling": [
+            "view"
+          ],
+          "reception": [],
+          "settings": [],
+          "visitors": [
+            "view"
+          ]
+        },
+        "employee": {
+          "assets": [
+            "view"
+          ],
+          "audit": [],
+          "contractors": [],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [
+            "view"
+          ],
+          "patrolling": [],
+          "reception": [
+            "view"
+          ],
+          "settings": [],
+          "visitors": [
+            "view"
+          ]
+        },
+        "management": {
+          "assets": [
+            "view"
+          ],
+          "audit": [
+            "view"
+          ],
+          "contractors": [
+            "view"
+          ],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [
+            "view"
+          ],
+          "patrolling": [
+            "view"
+          ],
+          "reception": [
+            "view"
+          ],
+          "settings": [
+            "view"
+          ],
+          "visitors": [
+            "view"
+          ]
+        },
+        "receptionist": {
+          "assets": [
+            "view"
+          ],
+          "audit": [],
+          "contractors": [
+            "view"
+          ],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [],
+          "patrolling": [],
+          "reception": [
+            "view"
+          ],
+          "settings": [],
+          "visitors": [
+            "view"
+          ]
+        },
+        "security-guard": {
+          "assets": [
+            "view"
+          ],
+          "audit": [],
+          "contractors": [
+            "view"
+          ],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [
+            "view"
+          ],
+          "patrolling": [
+            "view"
+          ],
+          "reception": [],
+          "settings": [],
+          "visitors": [
+            "view"
+          ]
+        },
+        "security-supervisor": {
+          "assets": [
+            "view"
+          ],
+          "audit": [
+            "view"
+          ],
+          "contractors": [
+            "view"
+          ],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [
+            "view"
+          ],
+          "patrolling": [
+            "view"
+          ],
+          "reception": [
+            "view"
+          ],
+          "settings": [],
+          "visitors": [
+            "view"
+          ]
+        },
+        "site-admin": {
+          "assets": [
+            "view"
+          ],
+          "audit": [
+            "view"
+          ],
+          "contractors": [
+            "view"
+          ],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [
+            "view"
+          ],
+          "patrolling": [
+            "view"
+          ],
+          "reception": [
+            "view"
+          ],
+          "settings": [
+            "view"
+          ],
+          "visitors": [
+            "view"
+          ]
+        },
+        "stores": {
+          "assets": [
+            "view"
+          ],
+          "audit": [],
+          "contractors": [
+            "view"
+          ],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [
+            "view"
+          ],
+          "patrolling": [],
+          "reception": [],
+          "settings": [],
+          "visitors": []
+        },
+        "super-admin": {
+          "assets": [
+            "view"
+          ],
+          "audit": [
+            "view"
+          ],
+          "contractors": [
+            "view"
+          ],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [
+            "view"
+          ],
+          "patrolling": [
+            "view"
+          ],
+          "reception": [
+            "view"
+          ],
+          "settings": [
+            "view"
+          ],
+          "visitors": [
+            "view"
+          ]
+        },
+        "technician": {
+          "assets": [
+            "view"
+          ],
+          "audit": [],
+          "contractors": [],
+          "gatePass": [
+            "view"
+          ],
+          "materials": [],
+          "patrolling": [],
+          "reception": [],
+          "settings": [],
+          "visitors": []
+        }
+      }
+    },
+    "configSettings": {
+      "sourceSection": "client-model",
+      "fields": {
+        "approvalMatrices": "array",
+        "approvalMatrices[]": "object",
+        "approvalMatrices[].id": "string",
+        "approvalMatrices[].maxVal": "number",
+        "approvalMatrices[].minVal": "number",
+        "approvalMatrices[].tiers": "array",
+        "approvalMatrices[].tiers[]": "string",
+        "approvalMatrices[].type": "string",
+        "badgePassLayouts": "array",
+        "badgePassLayouts[]": "object",
+        "badgePassLayouts[].fields": "array",
+        "badgePassLayouts[].fields[]": "string",
+        "badgePassLayouts[].id": "string",
+        "badgePassLayouts[].name": "string",
+        "badgePassLayouts[].target": "string",
+        "notificationTemplates": "array",
+        "notificationTemplates[]": "object",
+        "notificationTemplates[].channel": "string",
+        "notificationTemplates[].content": "string",
+        "notificationTemplates[].event": "string",
+        "notificationTemplates[].id": "string"
+      },
+      "sample": {
+        "approvalMatrices": [
+          {
+            "id": "DEMO-CONFIGSETTINGS-001",
+            "maxVal": 1,
+            "minVal": 1,
+            "tiers": [
+              "Sample tiers"
+            ],
+            "type": "General"
+          }
+        ],
+        "badgePassLayouts": [
+          {
+            "fields": [
+              "Sample fields"
+            ],
+            "id": "DEMO-CONFIGSETTINGS-001",
+            "name": "Demo record",
+            "target": "Sample target"
+          }
+        ],
+        "notificationTemplates": [
+          {
+            "channel": "Sample channel",
+            "content": "Sample content",
+            "event": "Sample event",
+            "id": "DEMO-CONFIGSETTINGS-001"
+          }
+        ]
+      }
+    },
+    "siteStats": {
+      "sourceSection": "client-model",
+      "fields": {
+        "activeContractors": "number",
+        "activeGatePasses": "number",
+        "alertsCount": "number",
+        "materialsInTransit": "number",
+        "openTickets": "number",
+        "patrolCompliance": "number",
+        "pendingApprovals": "number",
+        "totalVisitorsToday": "number"
+      },
+      "sample": {
+        "activeContractors": 1,
+        "activeGatePasses": 1,
+        "alertsCount": 1,
+        "materialsInTransit": 1,
+        "openTickets": 1,
+        "patrolCompliance": 1,
+        "pendingApprovals": 1,
+        "totalVisitorsToday": 1
+      }
+    }
+  },
+  "relationships": [
+    {
+      "from": "credentials[token].kind + id",
+      "to": "collections[kind][].id",
+      "meaning": "Many issued tokens can refer to one visitor, worker or gate pass. Each scan resolves current eligibility."
+    },
+    {
+      "from": "visitors / gatePasses / serviceTickets / employeeLeaves / attendance → employeeId",
+      "to": "INITIAL_USERS[].id",
+      "meaning": "One employee can own many records. Older records may carry host, requester or createdBy display names."
+    },
+    {
+      "from": "INITIAL_USERS[].roleId",
+      "to": "ALL_ROLES[].id or customRoles[].id",
+      "meaning": "Each assigned user has a role. Built-in grants are keyed by role ID, module and action."
+    },
+    {
+      "from": "workerAttendance[].workerId",
+      "to": "contractors[].id",
+      "meaning": "One worker can have one server-generated history record per site day. The ID combines day and worker ID."
+    },
+    {
+      "from": "contractors[].company; permits[].contractor; contractorTools[].contractor",
+      "to": "contractorCompanies[].name",
+      "meaning": "Display-name association to a firm. A permit can contain multiple assignedWorkers entries stored as strings."
+    },
+    {
+      "from": "permits[].conflictsDetected[].conflictPermitId",
+      "to": "permits[].id",
+      "meaning": "Optional cross-reference to another work permit."
+    },
+    {
+      "from": "materials[].facilityPassId / vehiclePassId",
+      "to": "gatePasses[].id",
+      "meaning": "For staged loads, the material record selects or creates a vehicle pass. The reverse pointer is gatePasses[].linkedMovementId."
+    },
+    {
+      "from": "serviceTickets[].assetId; preventiveMaintenance[].assetId",
+      "to": "assets[].id",
+      "meaning": "One asset may have many tickets or maintenance plans. A general ticket may use AST-GEN. Asset edits are session-local while ticket edits are shared."
+    },
+    {
+      "from": "rooms[].linkedVisitors",
+      "to": "visitors",
+      "meaning": "Human-readable visitor labels. The room row holds the current booking and calendar label."
+    },
+    {
+      "from": "routes[].assignedGuardId; routes[].guard",
+      "to": "INITIAL_USERS[].id / name",
+      "meaning": "A route may have a named or ID-linked guard and an ordered, embedded checkpointsList."
+    },
+    {
+      "from": "routes[].checkpointsList[].tagCode; facilityPoints[].zone",
+      "to": "facilityPoints[].id or existing tag; zoneTimings[].name",
+      "meaning": "A planned checkpoint copies point metadata and its scheduled window. Timing lookup uses a zone name."
+    },
+    {
+      "from": "patrolAlerts[].routeId + checkpointId",
+      "to": "routes[].id + checkpointsList[].id",
+      "meaning": "Alerts identify the route and the nested checkpoint. Incidents and SOS records can also carry free-text location and guard."
+    },
+    {
+      "from": "events.collection + changes[].id",
+      "to": "collections[collection][].id",
+      "meaning": "A journal batch references zero or more surviving records. Removal retains the change entry. Side-effect records are committed in state with the originating batch."
+    }
+  ]
+}

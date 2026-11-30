@@ -1,8 +1,0 @@
-**
-!api.py
-!pyproject.toml
-!requirements.txt
-!README.md
-!rag/
-!rag/**
-rag/**/__pycache__/

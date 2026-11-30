@@ -1,0 +1,134 @@
+{
+  "defaultRole": "operator",
+  "aliases": {
+    "reception": "receptionist",
+    "security": "security-supervisor"
+  },
+  "roles": {
+    "security-supervisor": {
+      "label": "Security Supervisor",
+      "collections": ["visitors", "gatePasses", "routes", "facilityPoints", "incidents", "patrolAlerts", "sosAlerts", "shiftHandovers", "zoneTimings"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false
+    },
+    "store-officer": {
+      "label": "Store Officer",
+      "collections": ["materials", "gatePasses"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false,
+      "recordFilters": [
+        {
+          "collections": ["gatePasses"],
+          "whereAny": {
+            "materialTransit": [true]
+          }
+        }
+      ]
+    },
+    "ehs-officer": {
+      "label": "EHS Officer",
+      "collections": ["permits", "incidents", "contractors"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false,
+      "recordFilters": [
+        {
+          "collections": ["incidents"],
+          "whereAny": {
+            "type": ["Near miss", "Safety event"]
+          }
+        }
+      ]
+    },
+    "site-admin": {
+      "label": "Site Admin",
+      "collections": "all",
+      "sites": ["main"],
+      "includeRestricted": true,
+      "aggregateOnly": false
+    },
+    "super-admin": {
+      "label": "Super Admin",
+      "collections": "all",
+      "sites": ["main", "annex"],
+      "includeRestricted": true,
+      "aggregateOnly": false
+    },
+    "receptionist": {
+      "label": "Receptionist",
+      "collections": ["visitors", "rooms", "couriers"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false
+    },
+    "department-approver": {
+      "label": "Department Approver",
+      "collections": ["permits", "gatePasses", "materials", "employeeLeaves"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false,
+      "recordFilters": [
+        {
+          "whereAny": {
+            "approvalDepartment": ["Facilities"],
+            "approverId": ["DEMO-APPROVER"]
+          }
+        }
+      ]
+    },
+    "security-guard": {
+      "label": "Security Guard",
+      "collections": ["visitors", "gatePasses", "routes", "facilityPoints", "incidents", "patrolAlerts", "sosAlerts", "shiftHandovers"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false,
+      "recordFilters": [
+        {
+          "whereAny": {
+            "postId": ["north-gate"]
+          }
+        }
+      ]
+    },
+    "technician": {
+      "label": "Technician",
+      "collections": ["serviceTickets", "materials", "permits"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false,
+      "recordFilters": [
+        {
+          "whereAny": {
+            "technicianId": ["DEMO-TECHNICIAN"]
+          }
+        }
+      ]
+    },
+    "management": {
+      "label": "Management",
+      "collections": ["visitors", "gatePasses", "materials", "permits", "incidents", "serviceTickets"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": true
+    },
+    "operator": {
+      "label": "Demo operator",
+      "collections": "all",
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false,
+      "excludeCollections": ["auditLogs", "customRoles"],
+      "visible": false
+    },
+    "maintenance": {
+      "label": "Maintenance",
+      "collections": ["serviceTickets", "materials", "permits"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false,
+      "visible": false
+    }
+  }
+}

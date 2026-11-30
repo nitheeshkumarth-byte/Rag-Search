@@ -5,7 +5,7 @@ import re
 
 
 SENSITIVE = re.compile(
-    r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|\bgsk_[a-z0-9_-]+|\bbearer\s+[a-z0-9._~-]+|"
+    r"[\w.+-]+@[\w.-]+\.[a-z]{2,}|\bgsk_[a-z0-9_-]+|\bAIza[a-z0-9_-]{35}\b|\bbearer\s+[a-z0-9._~-]+|"
     r"\b(?:api[ _-]?key|password|access[ _-]?token|pickup[ _-]?pin)\s*[:=]\s*[^\s,;]+",
     re.IGNORECASE,
 )
@@ -42,6 +42,7 @@ def ground_answer(content, excerpts):
             return NO_EVIDENCE.copy()
         lines = []
         sources = []
+        verified = []
         for item in evidence:
             source, quote = item["id"], item["quote"].strip()
             if (set(item) != {"id", "quote"} or source not in excerpts or not 8 <= len(quote) <= 300
@@ -52,6 +53,7 @@ def ground_answer(content, excerpts):
             line = f"{quote} [{source}]"
             if line not in lines:
                 lines.append(line)
-        return {"answer": "\n".join(lines), "sources": sources, "answerStatus": "grounded"}
+                verified.append({"id": source, "quote": quote, "passage": excerpts[source]})
+        return {"answer": "\n".join(lines), "sources": sources, "evidence": verified, "answerStatus": "grounded"}
     except (ValueError, TypeError, KeyError, AttributeError):
         return NO_EVIDENCE.copy()
