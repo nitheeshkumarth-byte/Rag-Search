@@ -45,11 +45,12 @@ COLLECTIONS = {
 
 WORKPLACE_COLLECTIONS = frozenset(COLLECTIONS)
 FILTER_ONLY_FIELDS = {
-    "gatePasses": frozenset({"entryPurpose", "entryRecordedAt"}),
+    "gatePasses": frozenset({"entryPurpose", "entryRecordedAt", "exitRecordedAt", "validUntil"}),
     "incidents": frozenset({"entryOutcome", "workPermitStatus", "entryRecordedAt", "exitRecordedAt",
                             "permitExpiresAt", "personName"}),
     "serviceTickets": frozenset({"assignedAt", "lifecycleHistory"}),
-    "visitors": frozenset({"registrationPoint", "entryRecordedAt", "exitRecordedAt"}),
+    "shiftHandovers": frozenset({"onDutyGuards", "dutyEndsAt"}),
+    "visitors": frozenset({"registrationPoint", "entryRecordedAt", "exitRecordedAt", "loungeStatus", "loungeUpdatedAt"}),
 }
 
 IDENTIFIERS = frozenset({"vehicleNo", "awbNumber", "vendorCode", "rgpNumber", "workOrder", "challanNo", "ewayBillNo", "grnNumber", "invoiceNo", "po"})

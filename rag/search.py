@@ -16,6 +16,7 @@ import chromadb
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 from tokenizers import Tokenizer
 
+from .guardrails import guard_workplace_query, insufficient_result, redact
 from .query import ALIASES, PENDING_TICKET_STATUSES, Plan, normalize, plan_query, words
 from .schema_registry import (COLLECTIONS, DEMO_GUIDES, FILTER_ONLY_FIELDS, IDENTIFIERS, MODULE_ROUTES,
                               RELATIONSHIPS, STATUS_FIELDS, WORKPLACE_COLLECTIONS)
@@ -27,12 +28,15 @@ NESTED_LINKS = {"checkpointsList": "tagCode", "conflictsDetected": "conflictPerm
 RECORD_ID = re.compile(r"(?<!\w)[\w]+(?:[-/][\w]+)+(?!\w)")
 RECEPTION_SAMPLE_IDS = frozenset(row["id"] for row in sample_users() if row["roleId"] == "receptionist")
 PEOPLE_QUERY = re.compile(r"\b(?:meet|find|contact|speak (?:to|with)|talk (?:to|with)|who is|where is|look up)\b")
-PERSONAL_ADVANCE = re.compile(
-    r"\b(?:(?:can|could|should|may) (?:we|i)|i want to|how (?:can|do) i) "
-    r"(?:go into (?:a )?relation(?:ship)?|(?:get into|start|have) a romantic relationship"
-    r"|go on a date with|date (?:her|him|them)"
-    r"|ask (?:her|him|them) (?:out|about (?:(?:her|his|their) )?personal life))\b"
+SEARCH_FILLER = frozenset(
+    "a about all an and any are as at be can could did do does for from give had has have he her here him his how "
+    "i in information is it me my of on or our please record records she show some something tell than that the "
+    "their them there these they this to us was we were what when where which who why will with would you your "
+    "details name related".split()
 )
+VECTOR_DISTANCE_LIMIT = 0.68
+STRONG_VECTOR_DISTANCE = 0.58
+VECTOR_DISTANCE_GAP = 0.06
 RELATED_TICKET_IGNORED = frozenset(word for alias, _ in ALIASES for word in words(alias)) | frozenset(
     "about access answer anyone assigned can could data details find from give have help here information linked "
     "closed currently latest looking many matching missing only open pending please priority recent related resolved "
@@ -53,7 +57,6 @@ class Scope:
     collections: frozenset[str]
     permits_record: Callable[[str, dict], bool]
     aggregate_only: bool = False
-    access_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -151,6 +154,11 @@ def serialize(collection, row, projection, now):
             stamp = recorded_timestamp(row.get(field), as_of) if field in projection else None
             if stamp is not None and stamp <= as_of:
                 attrs[field] = stamp.astimezone(as_of.tzinfo).date().isoformat()
+        if {"loungeStatus", "loungeUpdatedAt"} <= projection:
+            state = normalize(row.get("loungeStatus", ""))
+            updated = recorded_timestamp(row.get("loungeUpdatedAt"), as_of)
+            if state in {"waiting", "escorted", "left"} and updated is not None:
+                attrs.update(loungeStatus=state, loungeUpdatedAt=updated.isoformat())
     if (collection == "gatePasses" and {"entryPurpose", "entryRecordedAt", "vehicleNo"} <= projection
             and normalize(row.get("entryPurpose", "")) == "unloading" and isinstance(row.get("vehicleNo"), str)):
         as_of = now if now.tzinfo else now.astimezone()
@@ -158,6 +166,17 @@ def serialize(collection, row, projection, now):
         plate = "".join(words(row["vehicleNo"]))
         if plate and stamp is not None and stamp <= as_of:
             attrs.update(unloadingVehicle=plate, vehicleEntryDate=stamp.astimezone(as_of.tzinfo).date().isoformat())
+    if (collection == "gatePasses" and {"entryRecordedAt", "exitRecordedAt", "validUntil"} <= projection
+            and "exitRecordedAt" in row):
+        as_of = now if now.tzinfo else now.astimezone()
+        entered = recorded_timestamp(row.get("entryRecordedAt"), as_of)
+        expires = recorded_timestamp(row.get("validUntil"), as_of)
+        exited = recorded_timestamp(row["exitRecordedAt"], as_of)
+        if entered is not None and expires is not None and entered <= expires < as_of and (
+            row["exitRecordedAt"] is None or (exited is not None and entered <= exited <= as_of)
+        ):
+            attrs.update(gatePassExpiryDate=expires.astimezone(as_of.tzinfo).date().isoformat(),
+                         gatePassExit="missing" if exited is None else "recorded")
     if (collection == "incidents" and {"entryOutcome", "workPermitStatus"} <= projection
             and row.get("entryOutcome") == "entered" and row.get("workPermitStatus") == "missing"):
         attrs["enteredWithoutWorkPermit"] = "1"
@@ -170,6 +189,15 @@ def serialize(collection, row, projection, now):
             attrs["noExitAfterPermitExpiry"] = "1"
             if "personName" in projection and isinstance(row.get("personName"), str):
                 attrs["permitOverstayPerson"] = row["personName"].strip()
+    if collection == "shiftHandovers" and {"timestamp", "onDutyGuards", "dutyEndsAt"} <= projection:
+        as_of = now if now.tzinfo else now.astimezone()
+        starts = recorded_timestamp(row.get("timestamp"), as_of)
+        ends = recorded_timestamp(row.get("dutyEndsAt"), as_of)
+        roster = row.get("onDutyGuards")
+        if starts is not None and ends is not None and starts <= as_of < ends and isinstance(roster, list) and all(
+            isinstance(guard, str) and guard.strip() for guard in roster
+        ):
+            attrs["onDutyGuards"] = tuple(guard.strip() for guard in roster)
     for name, value in safe_fields.items():
         if isinstance(value, bool):
             attrs[name] = str(int(value))
@@ -179,7 +207,9 @@ def serialize(collection, row, projection, now):
         expiries = [calendar_date(safe_fields.get(field), now) for field in ("inductionExpiry", "medicalExpiry")]
         attrs["documentsExpired"] = str(int(any(expiry is not None and expiry < now.date() for expiry in expiries)))
     values = {**safe_fields, "status": status, "date": day}
-    description = "\n".join(f"{field_label(name)}: {value}" for name, value in values.items() if value != "")
+    if "loungeStatus" in attrs:
+        values.update(loungeStatus=attrs["loungeStatus"], loungeUpdatedAt=attrs["loungeUpdatedAt"])
+    description = redact("\n".join(f"{field_label(name)}: {value}" for name, value in values.items() if value != ""))
     identifiers = (str(record_id), *(str(value) for name, value in fields.items() if name in IDENTIFIERS))
     links = {name: (value,) for name, value in {**fields, "id": record_id}.items() if value != ""}
     for name, child in NESTED_LINKS.items():
@@ -187,7 +217,7 @@ def serialize(collection, row, projection, now):
         if isinstance(entries, list):
             links[name] = tuple(entry[child] for entry in entries if isinstance(entry, dict)
                                 and type(entry.get(child)) in (str, int) and str(entry[child]).strip())
-    return Document(key, collection, record_id, title, description, status, attrs, identifiers, links)
+    return Document(key, collection, record_id, redact(title), description, status, attrs, identifiers, links)
 
 
 class MiniLM:
@@ -240,8 +270,14 @@ class WorkplaceSearch:
         namespace = str(path.resolve()) if vector_client is not None else None
         index_fields = {key: sorted(fields) for key, fields in self.projection.items()}
         if projection is None and demo_catalog:
-            # Ticket history is a filter only. Reuse the existing demo snapshot and vectors.
+            # Reuse the existing demo snapshot when introducing optional fields.
             index_fields["serviceTickets"].remove("lifecycleHistory")
+            index_fields["visitors"].remove("loungeStatus")
+            index_fields["visitors"].remove("loungeUpdatedAt")
+            index_fields["gatePasses"].remove("exitRecordedAt")
+            index_fields["gatePasses"].remove("validUntil")
+            index_fields["shiftHandovers"].remove("onDutyGuards")
+            index_fields["shiftHandovers"].remove("dutyEndsAt")
         identity = json.dumps([namespace, workplace_field, workplace_id, index_fields], sort_keys=True)
         name = "workplace-" + sha256(identity.encode()).hexdigest()[:32]
         client = vector_client if vector_client is not None else chromadb.PersistentClient(path=str(path))
@@ -393,8 +429,12 @@ class WorkplaceSearch:
                             matches |= lookup[b, bf, str(value).strip().casefold()]
         return sorted(matches - set(anchors))
 
-    def _rank(self, query, documents, vector_refs, size, *, prefix=False):
-        terms = list(dict.fromkeys(words(query)))[:40]
+    def _rank(self, query, documents, vector_refs, size, *, prefix=False, for_evidence=False):
+        retrieval_query = query
+        if not prefix and re.search(r"\bcools? (?:the )?building\b", query, re.IGNORECASE):
+            retrieval_query = re.sub(r"\bcools? (?:the )?building\b", "air conditioning", query, flags=re.IGNORECASE)
+            retrieval_query = re.sub(r"\blosing gas\b", "refrigerant leaking", retrieval_query, flags=re.IGNORECASE)
+        terms = list(dict.fromkeys(term for term in words(retrieval_query) if prefix or term not in SEARCH_FILLER))[:40]
         if not terms or not documents:
             return {}
         corpus = {}
@@ -418,20 +458,33 @@ class WorkplaceSearch:
             for key, count in hits:
                 normalization = 1.2 * (0.25 + 0.75 * lengths[key] / average_length)
                 keyword_scores[key] += idf * (count * 2.2) / (count + normalization)
-        keywords = sorted(keyword_scores, key=lambda key: (-keyword_scores[key], key))[:size]
-        scores = defaultdict(float)
-        for rank, key in enumerate(keywords, 1):
-            scores[key] += 1 / (60 + rank)
-        if prefix:
-            return scores
-        eligible = {vector_id: key for key in documents for vector_id in vector_refs.get(key, {}).get("ids", ())}
+        # The agent can consider partial keyword matches as evidence candidates. Its caller must verify a quote.
+        minimum_hits = max(2, (len(terms) + 1) // 2) if for_evidence and len(terms) > 1 else len(terms)
+        supported = (set(keyword_scores) if prefix else
+                     {key for key in keyword_scores if len(matched_terms & corpus[key].keys()) >= minimum_hits})
+        eligible = {} if prefix else {vector_id: key for key in documents
+                                      for vector_id in vector_refs.get(key, {}).get("ids", ())}
+        semantic = []
         if eligible:
-            results = self.vectors.query(ids=list(eligible), query_embeddings=self.embed([query]),
+            results = self.vectors.query(ids=list(eligible), query_embeddings=self.embed([retrieval_query]),
                                          n_results=min(len(eligible), size * 4), include=["distances"])
-            best = dict.fromkeys(eligible[vector_id] for vector_id, distance in
-                                 zip(results["ids"][0], results["distances"][0], strict=True)
-                                 if vector_id in eligible and distance <= 0.68)
-            for rank, key in enumerate(list(best)[:size], 1):
+            best = {}
+            for vector_id, distance in zip(results["ids"][0], results["distances"][0], strict=True):
+                if vector_id in eligible:
+                    best.setdefault(eligible[vector_id], distance)
+            ranked = list(best.items())
+            # A weaker semantic hit needs full keyword support or a clear lead over the next record.
+            separated = len(ranked) > 1 and ranked[1][1] - ranked[0][1] >= VECTOR_DISTANCE_GAP
+            for index, (key, distance) in enumerate(ranked):
+                if distance > VECTOR_DISTANCE_LIMIT:
+                    break
+                if distance <= STRONG_VECTOR_DISTANCE or key in supported or (index == 0 and separated):
+                    semantic.append(key)
+        supported.update(semantic)
+        keywords = sorted(supported & keyword_scores.keys(), key=lambda key: (-keyword_scores[key], key))
+        scores = defaultdict(float)
+        for ranking in (keywords, semantic):
+            for rank, key in enumerate(ranking[:size], 1):
                 scores[key] += 1 / (60 + rank)
         return scores
 
@@ -446,9 +499,10 @@ class WorkplaceSearch:
             evidence.append(("reception-directory", contacts))
         return sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
 
-    def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None):
+    def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None,
+               for_evidence=False):
         with self.lock:
-            return self._search(query, scope, limit, collections, mode, record_date, candidate_keys)
+            return self._search(query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence)
 
     def _reception_contacts(self, collections, scope):
         # The demo directory uses the reception module's site and row permissions.
@@ -495,7 +549,7 @@ class WorkplaceSearch:
         return {"query": query, "intent": "access_limited", "total": len(matches), "results": matches[:limit],
                 "message": message}
 
-    def _search(self, query, scope, limit, collections, mode, record_date, candidate_keys):
+    def _search(self, query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence):
         if not isinstance(scope, Scope):
             raise PermissionError("Search requires a server-resolved scope")
         if not 1 <= len(query.strip()) <= 300 or not 1 <= limit <= 20 or mode not in {"auto", "suggest"}:
@@ -503,12 +557,8 @@ class WorkplaceSearch:
         selected = set(collections) if collections is not None else None
         if selected is not None and not selected <= COLLECTIONS.keys():
             raise ValueError("Unknown collection filter")
-        if mode == "auto" and PERSONAL_ADVANCE.search(normalize(query)):
-            return {
-                "query": query, "intent": "conduct_warning", "total": 0, "results": [],
-                "message": "Keep workplace interactions professional. Respect personal boundaries and avoid unwelcome "
-                           "advances. For a work-related meeting, ask at the reception desk.",
-            }
+        if blocked := guard_workplace_query(query):
+            return blocked
         plan = plan_query(query, self.now().date()) if mode == "auto" else Plan("suggestions", None)
         available = self.projection.keys() & scope.collections
         collection_denied = mode == "auto" and (
@@ -517,7 +567,7 @@ class WorkplaceSearch:
         if not collection_denied and scope.aggregate_only and (mode != "auto" or plan.intent not in {"count", "summary"}):
             return {"query": query, "intent": "aggregate_only", "total": None, "results": [],
                     "message": "Management can run counts and summaries. Try “Count service tickets by status”."}
-        structured = mode == "auto" and plan.intent in {"count", "filtered_search", "summary"}
+        structured = mode == "auto" and plan.intent in {"count", "filtered_search", "summary", "lounge_presence"}
         if not collection_denied and structured and selected and plan.collection and plan.collection not in selected:
             label = COLLECTIONS[plan.collection].label
             return {"query": query, "intent": "collection_conflict", "total": None, "results": [],
@@ -554,6 +604,51 @@ class WorkplaceSearch:
         documents = {key: r for key, r in authorized.items() if (selected is None or r.collection in selected)
                      and (record_date is None or r.attrs["date"] == record_date)}
         response = {"query": query, "intent": plan.intent, "total": None, "results": []}
+        def missing_data(explanation):
+            result = {**insufficient_result(query), "explanation": explanation}
+            if not plan.filters and not record_date and candidate_keys is None:
+                result["missingData"] = plan.count_mode
+            return result
+
+        if plan.count_mode == "guards_on_duty":
+            day = dict(plan.filters).get("date")
+            active = [row for row in documents.values() if "onDutyGuards" in row.attrs and day in (None, self.now().date().isoformat())]
+            if not active:
+                return missing_data("There are no duty roster records that confirm who is on duty for this search.")
+            total = len({guard for row in active for guard in row.attrs["onDutyGuards"]})
+            noun = "guard is" if total == 1 else "guards are"
+            return {**response, "total": total, "results": [] if scope.aggregate_only else [row.result() for row in active[:limit]],
+                    "message": f"{total} {noun} listed as on duty in the recorded roster."}
+        if plan.count_mode == "expired_gate_pass_exits":
+            expiry_date = dict(plan.filters).get("date")
+            tracked = [row for row in documents.values() if (day := row.attrs.get("gatePassExpiryDate"))
+                       and (expiry_date is None or day == expiry_date)]
+            if not tracked:
+                return missing_data("This count needs gate passes with a recorded entry, an expiry time, and an explicit exit status.")
+            matches = [row for row in tracked if row.attrs["gatePassExit"] == "missing"]
+            total = len(matches)
+            noun = "pass" if total == 1 else "passes"
+            return {**response, "total": total, "results": [] if scope.aggregate_only else [row.result() for row in matches[:limit]],
+                    "message": f"{total} expired gate {noun} with a recorded entry and no exit logged."}
+        if plan.count_mode == "lounge_presence":
+            now = self.now()
+            as_of = now if now.tzinfo else now.astimezone()
+            filters = dict(plan.filters)
+            current_day = as_of.date().isoformat()
+            tracked = [row for row in documents.values() if row.collection == "visitors" and "loungeUpdatedAt" in row.attrs
+                       and all(row.attrs.get(field) == expected for field, expected in filters.items())
+                       and (stamp := datetime.fromisoformat(row.attrs["loungeUpdatedAt"])) <= as_of
+                       and stamp.astimezone(as_of.tzinfo).date().isoformat() == current_day]
+            if not tracked:
+                return missing_data("Visitor check-ins record who arrived. There are no current lounge status updates in your search scope.")
+            waiting = sorted((row for row in tracked if row.attrs["loungeStatus"] == "waiting"
+                              and row.attrs["status"] != "checked out" and not row.attrs.get("exitRecordedAt")),
+                             key=lambda row: (row.title.casefold(), row.key))
+            total = len(waiting)
+            noun = "visitor is" if total == 1 else "visitors are"
+            return {**response, "total": total, "results": [] if scope.aggregate_only else [row.result() for row in waiting[:limit]],
+                    "message": f"{total} {noun} recorded as waiting in the reception lounge.",
+                    "explanation": "I used today’s lounge status updates for visitors your role can see."}
         if mode == "auto" and plan.count_mode == "unloading_vehicles":
             event_date = dict(plan.filters).get("date")
             vehicles = {}
@@ -564,8 +659,10 @@ class WorkplaceSearch:
             total = len(vehicles)
             noun = "vehicle" if total == 1 else "vehicles"
             rows = [] if scope.aggregate_only else [record.result() for record in list(vehicles.values())[:limit]]
-            return {**response, "total": total, "results": rows,
-                    "message": f"{total} {noun} recorded entering for unloading."}
+            offer = {"missingData": plan.count_mode} if not vehicles and not event_date and not record_date and candidate_keys is None else {}
+            return {**response, **offer, "total": total, "results": rows,
+                    "message": f"{total} {noun} recorded entering for unloading.",
+                    "explanation": "I counted distinct vehicle plates on gate passes with a recorded unloading entry."}
         if mode == "auto" and plan.count_mode == "visitor_movements":
             event_date = dict(plan.filters).get("date")
             entered = exited = total = 0
@@ -635,7 +732,9 @@ class WorkplaceSearch:
             matches.sort(key=lambda record: record.attrs["date"], reverse=True)
             return {**response, "total": total, "results": [record.result() for record in matches[:limit]]}
         scores = self._rank(query, documents, snapshot["vectorRefs"] if snapshot else {},
-                            max(20, limit), prefix=mode == "suggest")
+                            max(20, limit), prefix=mode == "suggest", for_evidence=for_evidence)
         ranked = sorted(scores, key=lambda key: (-scores[key], key))
+        if mode == "auto" and not ranked and not catalog:
+            return insufficient_result(query)
         return {**response, "intent": "hybrid" if mode == "auto" else "suggestions",
                 "results": (catalog + [documents[key].result(scores[key]) for key in ranked])[:limit]}

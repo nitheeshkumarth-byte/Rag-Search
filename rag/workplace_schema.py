@@ -9,7 +9,7 @@ import chromadb
 
 from .config import Settings
 from .schema_registry import WORKPLACE_COLLECTIONS
-from .site_sample import WORK_DATE, WORK_ORDER, additional_incidents, site_sample
+from .site_sample import WORK_DATE, WORK_ORDER, additional_incidents, lounge_visitors, perspective_records, site_sample
 
 
 SCHEMA_FILE = Path(__file__).with_name("workplace_schema.json")
@@ -50,6 +50,9 @@ def add_schema_samples(collections, schema):
 
 def initialize_site_sample(search, schema):
     sample = site_sample(schema["models"])
+    sample["visitors"].extend(lounge_visitors(search.now()))
+    for name, rows in perspective_records().items():
+        sample.setdefault(name, []).extend({"workplaceId": "demo", "siteId": "main", **row} for row in rows)
     collections = search.load_records()
     changed = False
     for name, rows in sample.items():

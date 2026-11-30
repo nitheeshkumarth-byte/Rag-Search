@@ -63,6 +63,30 @@
       "includeRestricted": false,
       "aggregateOnly": false
     },
+    "visitor": {
+      "label": "Visitor",
+      "collections": ["visitors"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false,
+      "recordFilters": [{"whereAny": {"visitorIdentityId": ["DEMO-VISITOR"]}}]
+    },
+    "employee": {
+      "label": "Employee / Host",
+      "collections": ["visitors", "attendance", "employeeLeaves"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false,
+      "recordFilters": [{"whereAny": {"employeeId": ["EMP-DEMO-EMPLOYEE-01"]}}]
+    },
+    "contractor-supervisor": {
+      "label": "Contractor Supervisor",
+      "collections": ["contractors", "permits"],
+      "sites": ["main"],
+      "includeRestricted": false,
+      "aggregateOnly": false,
+      "recordFilters": [{"whereAny": {"workOrder": ["WO-VIEW-901"]}}]
+    },
     "department-approver": {
       "label": "Department Approver",
       "collections": ["permits", "gatePasses", "materials", "employeeLeaves"],

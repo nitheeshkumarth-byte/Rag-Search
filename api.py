@@ -14,24 +14,26 @@ from time import monotonic
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
-from rag.conduct import CONDUCT_RULES, policy_topics
+from rag.adaptive import choose_route
+from rag.agent import agent_search, safe_search_text
 from rag.config import Settings
 from rag.conversation import ConversationBusy, ConversationStore, ConversationUnavailable, Turn, resolve_followup
 from rag.demo import demo_records
+from rag.demo_creation import DEMO_WRITERS, SAMPLE_TYPES, create_sample
 from rag.generate import generate_answer
-from rag.guardrails import INSTRUCTION, NO_EVIDENCE, ground_answer, prepare_excerpts, redact
+from rag.guardrails import INSTRUCTION, NO_EVIDENCE, guard_workplace_query, ground_answer, prepare_excerpts, redact
 from rag.migrate import read_legacy_records
 from rag.roles import ROLES_FILE, load_roles
 from rag.schema_registry import COLLECTIONS
 from rag.search import MiniLM, WorkplaceSearch
-from rag.site_sample import SAMPLE_ROLES
+from rag.site_sample import SAMPLE_ROLE_USERS
 from rag.workplace_schema import initialize_demo_schema
 
 
 OUTPUT_TTL = 300
 OUTPUT_LIMIT = 128
 QUESTION = re.compile(r"^(?:who|what|when|where|why|which|how|explain|recommend|suggest)\b", re.IGNORECASE)
-LOCAL_ANSWER_INTENTS = frozenset({"access_limited", "directory", "conduct_warning", "workplace_policy"})
+LOCAL_ANSWER_INTENTS = frozenset({"access_limited", "directory", "conduct_warning", "insufficient_evidence", "lounge_presence"})
 STATIC = Path(__file__).with_name("rag") / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/search": ("search.html", "text/html"),
           "/search.css": ("search.css", "text/css"),
@@ -98,6 +100,30 @@ def summarize_results(result):
     return summary
 
 
+def explain_results(result):
+    intent = result["intent"]
+    if intent == "hybrid":
+        explanation = "I looked for records your role can view that matched your wording or described the same issue."
+    elif intent == "insufficient_evidence":
+        explanation = "The records your role can view did not match your question closely enough to support an answer."
+    elif intent in {"count", "summary", "filtered_search"}:
+        action = {"count": "counted", "summary": "summarized", "filtered_search": "selected"}[intent]
+        explanation = f"I {action} records your role can view using the filters in your question and search settings."
+    elif intent == "identifier":
+        explanation = "I matched the identifier you entered against records your role can view."
+    elif intent == "relationship":
+        explanation = "I followed the recorded links and kept the records your role can view."
+    elif intent == "access_limited":
+        explanation = "I searched within your role’s permissions and can only show records from that scope."
+    elif intent == "directory":
+        explanation = "I matched the name to the workplace directory your role can view."
+    else:
+        return ""
+    if result.get("result_scope") == "previous_results":
+        explanation += " I used your previous results as the starting point."
+    return explanation
+
+
 def ticket_answer_points(records):
     points = []
     passages = prepare_excerpts(records[:3])
@@ -113,34 +139,14 @@ def ticket_answer_points(records):
     return points
 
 
-def workplace_policy(query, label, scope, *, conduct, access):
-    rules = list(CONDUCT_RULES) if conduct else []
-    if access:
-        collections = ", ".join(sorted(COLLECTIONS[key].label.lower() for key in scope.collections))
-        action = "view counts and summaries for" if scope.aggregate_only else "search"
-        if collections:
-            rules.append(f"As {label}, you can {action} {collections}.")
-        else:
-            rules.append(f"The {label} role has no assigned search collections.")
-        rules.extend(scope.access_notes)
-        rules.append("Workplace search is read-only.")
-    if conduct and access:
-        message = f"Here are the demo workplace conduct rules and the access limits for {label}."
-    elif conduct:
-        message = "Here are the employee conduct rules for this demo."
-    else:
-        message = f"Here’s what the {label} role can access in search."
-    return {"query": query, "intent": "workplace_policy", "total": None, "results": [],
-            "message": message, "policyRules": rules}
-
-
 class SearchServer(ThreadingHTTPServer):
-    def __init__(self, port, search, gemini_enabled, *, bind_host="127.0.0.1", role_config=None):
+    def __init__(self, port, search, ollama_enabled, *, bind_host="127.0.0.1", role_config=None):
         if role_config is None:
             role_config = load_roles()
         super().__init__((bind_host, port), Handler)
         self.search = search
-        self.gemini_enabled = gemini_enabled
+        self.demo_writes = search.demo_catalog and bind_host == "127.0.0.1"
+        self.ollama_enabled = ollama_enabled
         self.roles = role_config.roles
         self.visible_roles = role_config.visible_roles
         self.default_role = role_config.default_role
@@ -207,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
                 roles = "".join(
                     f'<option value="{escape(key)}" data-collections="{escape(" ".join(sorted(scope.collections)))}" '
                     f'data-aggregate-only="{str(scope.aggregate_only).lower()}"'
-                    f' data-sample-users="{escape("|".join(SAMPLE_ROLES.get(key, ("", "", ()))[2]))}"'
+                    f' data-sample-users="{escape("|".join(SAMPLE_ROLE_USERS.get(key, ())))}"'
                     f'{" selected" if key == self.server.default_role else ""}>{escape(label)}</option>'
                     for key, (label, scope) in self.server.visible_roles.items()
                 )
@@ -239,6 +245,9 @@ class Handler(BaseHTTPRequestHandler):
             if not 1 <= length <= 4096 or self.headers.get_content_type() != "application/json":
                 raise ValueError
             payload = json.loads(self.rfile.read(length))
+            if isinstance(payload, dict) and payload.get("action") == "create_demo_data":
+                self.post_sample(payload)
+                return
             query = payload["query"].strip()
             if not 1 <= len(query) <= 300:
                 raise ValueError
@@ -246,6 +255,35 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(400, {"error": "Enter a search query from 1 to 300 characters."})
             return
         self.post_input(query, payload)
+
+    def post_sample(self, payload):
+        if not self.server.demo_writes:
+            self.send_json(403, {"error": "Sample creation is available in the local demo."})
+            return
+        request_id = payload.get("requestId")
+        if set(payload) != {"action", "requestId"} or not isinstance(request_id, str) or not re.fullmatch(r"[a-f0-9]{32}", request_id):
+            self.send_json(400, {"error": "Choose a valid sample creation offer."})
+            return
+        entry = self.server.load_output(request_id)
+        if entry is None:
+            self.send_json(404, {"error": "This sample creation offer expired. Run the search again."})
+            return
+        result, binding, _ = entry
+        offer = result.get("sampleCreation", {})
+        if (binding is None or binding[0] != self.session_id() or binding[1] not in DEMO_WRITERS
+                or binding[1] not in self.server.roles or not offer.get("allowed") or offer.get("type") not in SAMPLE_TYPES):
+            self.send_json(403, {"error": "Use a Site Admin or Super Admin sample creation offer from this session."})
+            return
+        try:
+            record_id = create_sample(self.server.search, self.server.roles[binding[1]][1], offer["type"], request_id)
+        except PermissionError as error:
+            self.send_json(403, {"error": str(error)})
+            return
+        except Exception as error:
+            print(f"Sample creation failed: {error}", flush=True)
+            self.send_json(503, {"error": "Sample creation is temporarily unavailable."})
+            return
+        self.send_json(200, {"recordId": record_id})
 
     @property
     def cookie_name(self):
@@ -276,16 +314,17 @@ class Handler(BaseHTTPRequestHandler):
             if self.session_id() != owner or params.get("role", [self.server.default_role]) != [role] or role not in self.server.roles:
                 self.send_json(404, {"error": "Search output is unavailable or expired."})
                 return
-            try:
-                current = self.server.search.scope_revision(self.server.roles[role][1])
-            except Exception:
-                self.send_json(503, {"error": "Search scope could not be verified."})
-                return
-            if current != revision:
-                self.send_json(404, {"error": "Search output is unavailable or expired."})
-                return
+            if revision is not None:
+                try:
+                    current = self.server.search.scope_revision(self.server.roles[role][1])
+                except Exception:
+                    self.send_json(503, {"error": "Search scope could not be verified."})
+                    return
+                if current != revision:
+                    self.send_json(404, {"error": "Search output is unavailable or expired."})
+                    return
         if params.get("overview") == ["1"]:
-            if binding is None or overview_query is None or not self.server.gemini_enabled:
+            if binding is None or overview_query is None or not self.server.ollama_enabled:
                 self.send_json(404, {"error": "An AI overview is unavailable for this search."})
                 return
             try:
@@ -309,7 +348,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = payload.get("limit", 10)
             filters = payload.get("filters", {})
             mode = payload.get("mode", "auto")
-            wants_answer = payload.get("answer", False)
+            wants_answer = payload.get("answer", "adaptive" if mode == "auto" else False)
             role = payload.get("role", self.server.default_role)
             if not isinstance(role, str) or role not in self.server.roles:
                 raise ValueError("Choose a supported demo role.")
@@ -328,7 +367,9 @@ class Handler(BaseHTTPRequestHandler):
                                             any(not isinstance(key, str) or key not in COLLECTIONS for key in collections)):
                 raise ValueError("Collection filters must be a list of collection names.")
             deferred = wants_answer in ("auto", "deferred")
-            if (mode not in ("auto", "suggest") or (type(wants_answer) is not bool and not deferred)
+            agentic = wants_answer == "agentic"
+            adaptive = wants_answer == "adaptive"
+            if (mode not in ("auto", "suggest") or (type(wants_answer) is not bool and not (deferred or agentic or adaptive))
                     or (mode == "suggest" and wants_answer)):
                 raise ValueError("Use auto or suggest mode. Answers require auto mode.")
             if not self.server.ready.is_set():
@@ -337,7 +378,7 @@ class Handler(BaseHTTPRequestHandler):
             label, scope = self.server.roles[role]
             use_history = "conversation_id" in payload
             conversation_id = payload.get("conversation_id")
-            bind_output = use_history or deferred
+            bind_output = use_history or deferred or agentic
             owner = self.session_id() if bind_output else None
             if bind_output and conversation_id is None and owner is None:
                 owner = self.new_session = uuid4().hex
@@ -346,31 +387,65 @@ class Handler(BaseHTTPRequestHandler):
             turn = (self.server.conversations.turn(conversation_id, (owner, role, str(self.server.search.path)))
                     if use_history else nullcontext((None, None)))
             with turn as (conversation_id, history):
-                conduct, access = policy_topics(query) if mode == "auto" else (False, False)
                 effective, keys = resolve_followup(query, history[-1] if history else None) if use_history else (query, None)
-                binding = (owner, role, self.server.search.scope_revision(scope)) if bind_output else None
-                if conduct or access:
-                    result = workplace_policy(query, label, scope, conduct=conduct, access=access)
+                blocked = guard_workplace_query(query)
+                if blocked is None and effective != query:
+                    blocked = guard_workplace_query(effective)
+                binding = (owner, role, None if blocked else self.server.search.scope_revision(scope)) if bind_output else None
+                adaptive_revision = (self.server.search.scope_revision(scope)
+                                     if adaptive and binding is None and not blocked and self.server.ollama_enabled else None)
+                if blocked:
+                    result = blocked
                 elif keys == ():
                     result = {"query": query, "intent": "context_required", "results": [], "total": None,
                               "message": "Name the records or run a fresh search before asking about previous results."}
                 else:
                     result = self.server.search.search(effective, scope, limit=limit, collections=collections, mode=mode,
                                                        record_date=record_date, candidate_keys=keys)
+                route = choose_route(query, result) if adaptive else None
+                if (agentic or route == "agentic") and blocked is None:
+                    if not safe_search_text(query) or not safe_search_text(effective):
+                        route = "guarded"
+                    elif not self.server.ollama_enabled:
+                        route = "hybrid"
+                    else:
+                        if adaptive and binding is None:
+                            owner = self.session_id()
+                            if owner is None:
+                                owner = self.new_session = uuid4().hex
+                            binding = (owner, role, adaptive_revision)
+                            bind_output = True
+                        result = agent_search(self.server.search, scope, result, effective, limit=limit,
+                                             collections=collections, record_date=record_date, candidate_keys=keys)
+                if adaptive:
+                    result["retrieval"] = {"route": route}
+                if (kind := result.pop("missingData", None)) in SAMPLE_TYPES and self.server.demo_writes:
+                    collection, description = SAMPLE_TYPES[kind]
+                    allowed = role in DEMO_WRITERS and not scope.aggregate_only and collection in scope.collections
+                    result["sampleCreation"] = {"type": kind, "description": description, "allowed": allowed}
+                    if allowed and binding is None:
+                        owner = self.session_id()
+                        if owner is None:
+                            owner = self.new_session = uuid4().hex
+                        binding = (owner, role, None)
+                        bind_output = True
                 result["role"] = {"id": role, "label": label}
                 if use_history:
                     result["conversation_id"] = conversation_id
-                    result["query"] = query
-                    if keys and result["intent"] != "workplace_policy":
+                    result["query"] = redact(query) if blocked else query
+                    if keys and not blocked:
                         result["result_scope"] = "previous_results"
                 result["summary"] = summarize_results(result)
+                if "explanation" not in result and (explanation := explain_results(result)):
+                    result["explanation"] = explanation
                 if result.get("subject") == "pending_it_tickets" and result["intent"] != "count":
                     result["answerPoints"] = ticket_answer_points(result["results"])
                 overview_query = None
-                if deferred and self.server.gemini_enabled and not scope.aggregate_only:
+                if deferred and self.server.ollama_enabled and not scope.aggregate_only:
                     eligible = result["intent"] in {"hybrid", "filtered_search", "relationship", "summary", "help"}
                     requested = eligible and not result.get("answerPoints") and QUESTION.match(query)
-                    manual = wants_answer == "deferred" and result["intent"] not in LOCAL_ANSWER_INTENTS
+                    manual = (wants_answer == "deferred" and result["intent"] not in LOCAL_ANSWER_INTENTS
+                              and result["intent"] != "count")
                     if (requested or manual) and prepare_excerpts(result["results"]):
                         overview_query = effective
                 if wants_answer is True and result["intent"] != "collection_conflict":
@@ -381,17 +456,19 @@ class Handler(BaseHTTPRequestHandler):
                     elif scope.aggregate_only:
                         if result["total"] is not None:
                             result["answer"] = f"{result['total']} matching records."
-                    elif result["intent"] != "count" and not self.server.gemini_enabled:
+                    elif result["intent"] != "count" and not self.server.ollama_enabled:
                         if not use_history:
-                            self.send_json(403, {"error": "Gemini answers are disabled."})
+                            self.send_json(403, {"error": "Ollama answers are disabled."})
                             return
-                        result.update(answerStatus="unavailable", answerError="Gemini answers are disabled.", sources=[])
+                        result.update(answerStatus="unavailable", answerError="Ollama answers are disabled.", sources=[])
                     else:
                         try:
                             result = self.with_answer(result, effective_query=effective if effective != query else None)
                         except ValueError as error:
                             result.update(answerStatus="unavailable", answerError=str(error), sources=[])
-                if use_history and result["intent"] not in {"context_required", "collection_conflict", "conduct_warning", "workplace_policy"}:
+                if use_history and result["intent"] not in {
+                    "context_required", "collection_conflict", "conduct_warning", "insufficient_evidence"
+                }:
                     if result["intent"] != "access_limited" or result["results"]:
                         subject = "Service tickets" if result["intent"] == "access_limited" else effective
                         history.append(Turn.from_result(subject, result["results"]))
@@ -420,7 +497,11 @@ class Handler(BaseHTTPRequestHandler):
     @staticmethod
     def generate_overview(result, query):
         excerpts = prepare_excerpts(result["results"])
-        return ground_answer(generate_answer(query, excerpts), excerpts) if excerpts else NO_EVIDENCE
+        overview = ground_answer(generate_answer(query, excerpts), excerpts) if excerpts else NO_EVIDENCE
+        explanation = ("I checked the quoted passages below against records your role can view."
+                       if overview["answerStatus"] == "grounded" else
+                       "The available passages did not provide enough verified evidence to answer.")
+        return {**overview, "explanation": explanation}
 
     @staticmethod
     def with_answer(result, *, effective_query=None):
@@ -433,10 +514,9 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, help="Override SEARCH_PORT")
-    parser.add_argument("--enable-gemini", action="store_true", help="Allow explicit answers using GEMINI_API_KEY")
     args = parser.parse_args()
     try:
-        settings = Settings.from_environment(port=args.port, enable_gemini=args.enable_gemini)
+        settings = Settings.from_environment(port=args.port)
         role_config = load_roles(settings.roles_file or ROLES_FILE)
     except ValueError as error:
         parser.error(str(error))
@@ -450,7 +530,7 @@ def main():
         initialize_demo_schema(search, lambda: read_legacy_records(legacy_path) if legacy_path.exists() else demo_records())
     except ValueError as error:
         parser.error(str(error))
-    with SearchServer(settings.port, search, settings.gemini_enabled, bind_host=settings.bind_host,
+    with SearchServer(settings.port, search, settings.ollama_enabled, bind_host=settings.bind_host,
                       role_config=role_config) as server:
         server.ready.set()
         print(f"Workplace Global Search API listening on http://{settings.bind_host}:{server.server_port}", flush=True)

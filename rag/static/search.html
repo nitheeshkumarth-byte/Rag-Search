@@ -17,7 +17,6 @@
       <button class="primary" type="submit">Search</button>
       <label class="simple-role">Demo role<select id="role" aria-describedby="role-users"><!-- roles --></select></label>
       <p id="role-users" hidden><span>Sample users</span> <span id="role-user-names"></span></p>
-      <button class="policy-button" id="workplace-rules" type="button">Conduct and access rules</button>
     </form>
     <section class="output answer-surface" aria-label="Search results" hidden>
       <p id="status" role="status"></p>
@@ -28,6 +27,8 @@
         </div>
         <p id="answer-text" aria-live="polite"></p>
         <ul id="answer-points" hidden></ul>
+        <p id="answer-explanation" hidden><strong>Why this result</strong><span id="explanation-text"></span></p>
+        <div id="sample-creation" hidden><p id="sample-description"></p><button id="create-sample" type="button" hidden>Create sample data</button></div>
       </section>
       <section id="pinned-panel" class="answer-records" aria-labelledby="pinned-title" hidden>
         <h3 id="pinned-title">Pinned sources</h3>

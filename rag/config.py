@@ -11,12 +11,12 @@ from dotenv import load_dotenv
 class Settings:
     port: int
     data_directory: Path
-    gemini_enabled: bool
+    ollama_enabled: bool
     bind_host: str
     roles_file: Path | None = None
 
     @classmethod
-    def from_environment(cls, *, port=None, enable_gemini=False):
+    def from_environment(cls, *, port=None):
         workspace = Path.cwd()
         load_dotenv(workspace / ".env", override=False)
         try:
@@ -26,12 +26,9 @@ class Settings:
         if not 1 <= port <= 65535:
             raise ValueError("Search port must be an integer from 1 to 65535.")
 
-        gemini_setting = os.environ.get("SEARCH_ENABLE_GEMINI", "false").strip().lower()
-        if gemini_setting not in {"true", "false"}:
-            raise ValueError("SEARCH_ENABLE_GEMINI must be true or false.")
-        gemini_enabled = enable_gemini or gemini_setting == "true"
-        if gemini_enabled and not os.environ.get("GEMINI_API_KEY", "").strip():
-            raise ValueError("Set GEMINI_API_KEY to enable optional Gemini answers.")
+        ollama_setting = os.environ.get("SEARCH_ENABLE_OLLAMA", "true").strip().lower()
+        if ollama_setting not in {"true", "false"}:
+            raise ValueError("SEARCH_ENABLE_OLLAMA must be true or false.")
 
         bind_host = os.environ.get("SEARCH_BIND_HOST", "127.0.0.1").strip()
         if bind_host not in {"127.0.0.1", "0.0.0.0"}:
@@ -39,4 +36,4 @@ class Settings:
         data_directory = workspace / Path(os.environ.get("SEARCH_DATA_DIR", "data") or "data").expanduser()
         roles_setting = os.environ.get("SEARCH_ROLES_FILE", "").strip()
         roles_file = (workspace / Path(roles_setting).expanduser()).resolve() if roles_setting else None
-        return cls(port, data_directory.resolve(), gemini_enabled, bind_host, roles_file)
+        return cls(port, data_directory.resolve(), ollama_setting == "true", bind_host, roles_file)

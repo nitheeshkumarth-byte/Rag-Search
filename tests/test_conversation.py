@@ -74,25 +74,19 @@ class ConversationTest(unittest.TestCase):
         self.assertEqual(resolve_followup("What about yesterday?", previous), ("service tickets What about yesterday?", None))
         self.assertEqual(resolve_followup("Pending gate passes", previous), ("Pending gate passes", None))
 
-    def test_provider_cache_telemetry_does_not_change_answer(self):
-        calls = []
-        for cache in (None, 0, 64):
-            payload = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": '{"evidence":[]}'}]}}]}
-            if cache is not None:
-                payload["usageMetadata"] = {"cachedContentTokenCount": cache}
+    def test_ollama_receives_redacted_question_and_structured_evidence_schema(self):
+        def response(request, **kwargs):
+            self.assertEqual(request.full_url, "http://127.0.0.1:11434/api/chat")
+            call = json.loads(request.data)
+            self.assertEqual(call["model"], "llama3.1:8b")
+            self.assertFalse(call["stream"])
+            fields = call["format"]["properties"]["evidence"]["items"]["properties"]
+            self.assertEqual(fields["id"]["enum"], ["record"])
+            user = json.loads(call["messages"][1]["content"])
+            self.assertEqual(user["query"], "question from [redacted]")
+            self.assertEqual(user["excerpts"], {"record": "evidence"})
+            payload = {"done": True, "done_reason": "stop", "message": {"content": '{"evidence":[]}'}}
+            return BytesIO(json.dumps(payload).encode())
 
-            def response(request, **kwargs):
-                calls.append(json.loads(request.data))
-                self.assertEqual(request.get_header("X-goog-api-key"), "test")
-                self.assertIn("gemini-3.5-flash-lite:generateContent", request.full_url)
-                return BytesIO(json.dumps(payload).encode())
-
-            with patch.dict("os.environ", {"GEMINI_API_KEY": "test"}, clear=True), patch("rag.generate.urlopen", response), patch("rag.generate.LOGGER.debug") as log:
-                self.assertEqual(generate_answer("question from cook@example.com", {"record": "evidence"}), '{"evidence":[]}')
-                if cache is None:
-                    log.assert_not_called()
-                else:
-                    log.assert_called_once_with("Gemini reported %d cached prompt tokens", cache)
-        self.assertEqual(calls, [calls[0]] * 3)
-        self.assertIn("[redacted]", calls[0]["contents"][0]["parts"][0]["text"])
-        self.assertNotIn("cook@example.com", calls[0]["contents"][0]["parts"][0]["text"])
+        with patch.dict("os.environ", {}, clear=True), patch("rag.generate.urlopen", response):
+            self.assertEqual(generate_answer("question from cook@example.com", {"record": "evidence"}), '{"evidence":[]}')

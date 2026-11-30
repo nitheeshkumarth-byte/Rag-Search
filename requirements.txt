@@ -6,5 +6,5 @@ chromadb==1.5.9
 onnxruntime==1.32.0
 tokenizers==0.23.3
 
-# Load local configuration. Gemini uses the Python standard library.
+# Load local configuration. The Ollama client uses the Python standard library.
 python-dotenv==1.2.4

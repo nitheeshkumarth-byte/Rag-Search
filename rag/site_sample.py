@@ -12,6 +12,8 @@ WORK_ORDER = "WO-SITE-901"
 ASSET = "AST-SITE-901"
 ZONE = "Cedar service yard"
 INCIDENT_TARGET = 100
+PERSPECTIVE_DATE = "2026-11-24"
+SAMPLE_VISITOR_NAME = "Mila Kapoor"
 SAMPLE_ROLES = {
     "super-admin": ("Super Admin", "Administration", ("Anika Patel", "Rohan Mehta", "Maya Sen")),
     "site-admin": ("Site Admin", "Site Operations", ("Dev Sharma", "Leena Das", "Omar Khan")),
@@ -26,6 +28,12 @@ SAMPLE_ROLES = {
     "technician": ("Technician", "Facilities", ("Aditya Rao", "Pooja Kulkarni", "Samir Das")),
     "management": ("Management", "Management", ("Neha Sinha", "Karan Joshi", "Lina George")),
 }
+SAMPLE_ROLE_USERS = {role: names for role, (_, _, names) in SAMPLE_ROLES.items()}
+SAMPLE_ROLE_USERS.update({
+    "visitor": (SAMPLE_VISITOR_NAME,),
+    "employee": SAMPLE_ROLE_USERS["employee"][:1],
+    "contractor-supervisor": SAMPLE_ROLE_USERS["contractor-supervisor"][:1],
+})
 
 SAMPLE_ROLE_MODULES = {
     "super-admin": ["dashboard", "visitors", "gate-pass", "materials", "contractors", "reception", "patrolling", "assets", "audit-logs", "settings"],
@@ -101,6 +109,92 @@ def additional_incidents(records, template):
             return additions
 
 
+def lounge_visitors(now):
+    day, stamp = now.date().isoformat(), now.isoformat(timespec="seconds")
+    return [
+        dict(id=f"VIS-LOUNGE-{index:03}", name=name, company=company, host="Morgan Reed", meeting=meeting,
+             visitDate=day, source="reception", registrationPoint="reception", entryRecordedAt=stamp,
+             exitRecordedAt=stamp if state == "left" else None,
+             status="checked-out" if state == "left" else "checked-in", loungeStatus=state,
+             loungeUpdatedAt=stamp, workplaceId="demo", siteId="main")
+        for index, (name, company, meeting, state) in enumerate((
+            ("Ira Nair", "Blue Cedar Services", "Vendor briefing", "waiting"),
+            ("Samir Sen", "Harborline Electrical", "Facilities walkthrough", "waiting"),
+            ("Nila Joseph", "Maple Field Supplies", "Delivery review", "escorted"),
+            ("Ravi Bose", "Linden Office Services", "Service review", "left"),
+        ), start=1)
+    ]
+
+
+def perspective_records():
+    day = PERSPECTIVE_DATE
+    nisha, arjun, meera = (f"EMP-DEMO-EMPLOYEE-{index:02}" for index in range(1, 4))
+    work_order = "WO-VIEW-901"
+    return {
+        "visitors": [
+            dict(id="VIS-VIEW-901", name=SAMPLE_VISITOR_NAME, visitorIdentityId="DEMO-VISITOR", host="Nisha Varma",
+                 employeeId=nisha, company="Cypress Controls", meeting="Vendor onboarding", status="expected",
+                 visitDate=day, registrationPoint="reception", postId="north-gate"),
+            dict(id="VIS-VIEW-902", name=SAMPLE_VISITOR_NAME, visitorIdentityId="DEMO-VISITOR", host="Nisha Varma",
+                 employeeId=nisha, company="Cypress Controls", meeting="Supplier orientation", status="checked-out",
+                 visitDate="2026-11-20", registrationPoint="reception", postId="north-gate",
+                 entryRecordedAt="2026-11-20T10:00:00+05:30", exitRecordedAt="2026-11-20T11:00:00+05:30"),
+            dict(id="VIS-VIEW-903", name="Veda Thomas", visitorIdentityId="DEMO-VISITOR-OTHER", host="Arjun Gill",
+                 employeeId=arjun, company="Willow Surveying", meeting="Loading bay inspection", status="checked-in",
+                 visitDate=day, registrationPoint="reception", postId="south-gate",
+                 entryRecordedAt=f"{day}T09:30:00+05:30"),
+            dict(id="VIS-VIEW-904", name="Esha Bose", host="Meera Iyer", employeeId=meera,
+                 company="Riverside Instruments", meeting="Annex instrument inspection", status="expected",
+                 visitDate=day, siteId="annex"),
+            dict(id="VIS-VIEW-905", name="Tara Lal", host="Meera Iyer", employeeId=meera,
+                 company="Pinecrest Advisory", meeting="Restricted compliance visit", status="expected",
+                 visitDate=day, restricted=True, postId="north-gate"),
+        ],
+        "attendance": [
+            dict(id=f"ATT-VIEW-{index:03}", employeeId=employee, date=day, status=status)
+            for index, (employee, status) in enumerate(((nisha, "present"), (arjun, "present"), (meera, "on-leave")), 1)
+        ],
+        "employeeLeaves": [
+            dict(id="LV-VIEW-901", employeeId=nisha, start=day, end=day, days=1, status="approved",
+                 approvalDepartment="Facilities", approverId="DEMO-APPROVER"),
+            dict(id="LV-VIEW-902", employeeId=arjun, start=day, end=day, days=1, status="pending",
+                 approvalDepartment="Finance"),
+            dict(id="LV-VIEW-903", employeeId=meera, start=day, end=day, days=1, status="approved",
+                 approvalDepartment="Site Operations"),
+        ],
+        "contractors": [
+            dict(id="CTR-VIEW-901", name="Pranav Shah", company="Sunward Engineering", trade="Electrical testing",
+                 workOrder=work_order, lastEntryDate=day, status="active"),
+        ],
+        "permits": [
+            dict(id="WP-VIEW-901", type="Electrical isolation", location="Distribution panel D2", area="Main plant",
+                 contractor="Sunward Engineering", workOrder=work_order, date=day, status="approved"),
+        ],
+        "materials": [
+            dict(id="MAT-VIEW-901", description="Replacement switchgear fuses for panel D2", vendor="Cypress Controls",
+                 type="inward", qty=6, vehiclePassId="GP-VIEW-901", dispatchDate=day, status="received"),
+        ],
+        "gatePasses": [
+            dict(id="GP-VIEW-901", name="Switchgear fuse delivery", company="Cypress Controls", passType="Vehicle pass",
+                 date=day, status="approved", materialTransit=True, postId="north-gate"),
+            dict(id="GP-VIEW-902", name="South gate calibration visit", company="Willow Surveying", passType="Visitor pass",
+                 date=day, status="approved", materialTransit=False, postId="south-gate"),
+        ],
+        "incidents": [
+            dict(id="INC-VIEW-901", type="Safety event", description="A barrier was missing at distribution panel D2 before isolation work.",
+                 location="Main plant", severity="high", time=f"{day}T09:00:00+05:30", status="resolved", postId="north-gate"),
+        ],
+        "serviceTickets": [
+            dict(id="ST-VIEW-901", title="Distribution panel D2 thermal alarm", faultDescription="A heat sensor tripped after a load increase.",
+                 category="Electrical", priority="high", location="Main plant", created=day, status="assigned",
+                 technicianId="DEMO-TECHNICIAN"),
+            dict(id="ST-VIEW-902", title="South gate intercom failure", faultDescription="The outdoor speaker has intermittent audio.",
+                 category="Electrical", priority="medium", location="South gate", created=day, status="assigned",
+                 technicianId="DEMO-TECHNICIAN-OTHER"),
+        ],
+    }
+
+
 def site_sample(models):
     def at(time):
         return f"{WORK_DATE}T{time}:00+05:30"
@@ -140,6 +234,14 @@ def site_sample(models):
                  invoiceNo="INV-SITE-901", po="PO-SITE-901", items=[dict(id="ITEM-SITE-901", name="Replacement valve", qtySent=1,
                      qtyReceived=1, batchNo="DEMO-BATCH-901", lotNo="DEMO-LOT-901", serialNo="DEMO-VALVE-901",
                      returnedDate="", status="received", unit="pcs", approxValue=2400)]),
+            dict(id="MAT-SEM-901", description="Acoustic ear defenders for turbine personnel. Noise-attenuating earmuffs "
+                 "were received for staff operating compressors.", vendor=COMPANY, qty="12", type="inward",
+                 status="received", dispatchDate=WORK_DATE, facilityPassId="", vehiclePassId="", vehicleNo="",
+                 challanNo="DC-SEM-901", ewayBillNo="", grnNumber="GRN-SEM-901",
+                 invoiceNo="INV-SEM-901", po="PO-SEM-901",
+                 items=[dict(id="ITEM-SEM-901", name="Acoustic ear defenders", qtySent=12, qtyReceived=12,
+                             batchNo="DEMO-EAR-901", lotNo="LOT-SEM-901", serialNo="", returnedDate="",
+                             status="received", unit="pairs", approxValue=0)]),
         ],
         "contractorCompanies": [
             dict(id="CO-SITE-901", name=COMPANY, vendorCode="VND-SITE-901", activeWorkOrders=[WORK_ORDER]),
@@ -167,6 +269,11 @@ def site_sample(models):
             dict(id="TOOL-SITE-901", contractor=COMPANY, workOrder=WORK_ORDER, personName="Taylor Finch",
                  description="Torque wrench for valve installation", rgpNumber="RGP-SITE-901",
                  serialNumber="DEMO-WRENCH-901", entryDate=WORK_DATE, expectedExitDate=WORK_DATE, status="returned"),
+            dict(id="TOOL-SEM-901", contractor=COMPANY, workOrder=WORK_ORDER, personName="Taylor Finch",
+                 description="Contactless voltage tester. An inductive probe indicates energized conductors "
+                             "without direct contact with exposed copper.",
+                 rgpNumber="RGP-SEM-901", serialNumber="DEMO-TESTER-901", entryDate=WORK_DATE,
+                 expectedExitDate=WORK_DATE, status="returned"),
         ],
         "zoneTimings": [dict(id="ZT-SITE-901", name=ZONE, minutes=20)],
         "facilityPoints": [dict(id="FP-SITE-901", name="Cedar pump checkpoint", kind="equipment", zone=ZONE)],
@@ -236,6 +343,10 @@ def site_sample(models):
                  status="in repair", movementHistory=[]),
             dict(id="AST-IT-904", name="Finance workstation", department="IT", location="Finance office",
                  status="active", movementHistory=[]),
+            dict(id="AST-SEM-901", name="East passenger elevator", department="Facilities", location="East tower",
+                 status="out of service", movementHistory=[]),
+            dict(id="AST-SEM-902", name="Restroom floor drain", department="Facilities", location="Ground-floor restroom",
+                 status="in repair", movementHistory=[]),
         ],
         "serviceTickets": [
             dict(id="ST-SITE-901", title="Cedar pump isolation valve replacement", assetId=ASSET,
@@ -270,6 +381,21 @@ def site_sample(models):
                  faultDescription="The finance workstation rejected valid sign-ins until the account sync was repaired.",
                  lifecycleHistory=[dict(stage="resolved", time="2026-11-25T16:15:00+05:30", by="Other Technician",
                                         notes="Account sync restored and sign-in verified.")]),
+            dict(id="ST-SEM-901", title="Passenger elevator immobilized mid-travel", category="Mechanical",
+                 assetId="AST-SEM-901", assetName="East passenger elevator", employeeId=EMPLOYEE,
+                 technicianId="DEMO-TECHNICIAN", assignee="Demo Technician", createdBy="Morgan Reed", created=at("10:15"),
+                 location="East tower", priority="medium", status="in-progress", vendor=COMPANY,
+                 faultDescription="The elevator car halted midshaft. A traction controller fault prevents the car "
+                                  "from returning to a landing.",
+                 lifecycleHistory=[dict(stage="in-progress", time=at("10:30"), by="Demo Technician",
+                                        notes="Elevator service team notified.")]),
+            dict(id="ST-SEM-902", title="Sulfur odor from a dry floor drain", category="Plumbing",
+                 assetId="AST-SEM-902", assetName="Restroom floor drain", employeeId=EMPLOYEE,
+                 technicianId="DEMO-TECHNICIAN", assignee="Demo Technician", createdBy="Morgan Reed", created=at("12:15"),
+                 location="Ground-floor restroom", priority="low", status="open", vendor=COMPANY,
+                 faultDescription="Sewer gas is escaping through the restroom drain because its trap has dried out.",
+                 lifecycleHistory=[dict(stage="open", time=at("12:15"), by="Morgan Reed",
+                                        notes="Reported for a plumbing inspection.")]),
         ],
         "preventiveMaintenance": [
             dict(id="PM-SITE-901", assetId=ASSET, assetName="Cedar circulation pump",

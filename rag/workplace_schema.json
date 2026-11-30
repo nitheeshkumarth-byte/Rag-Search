@@ -30,6 +30,8 @@
         "issueDate": "string",
         "laptopDeclared": "boolean",
         "laptopSerial": "string",
+        "loungeStatus": "string",
+        "loungeUpdatedAt": "string",
         "meeting": "string",
         "name": "string",
         "ndaSigned": "boolean",
@@ -51,6 +53,7 @@
         "validUntilDate": "workflow-dependent",
         "vehicleNo": "string",
         "visitDate": "string",
+        "visitorIdentityId": "string",
         "visitType": "string",
         "workOrder": "string"
       },
@@ -82,6 +85,8 @@
         "issueDate": "2026-11-27",
         "laptopDeclared": true,
         "laptopSerial": "Sample laptop serial",
+        "loungeStatus": "",
+        "loungeUpdatedAt": "",
         "meeting": "Sample meeting",
         "name": "Alex Morgan",
         "ndaSigned": true,
@@ -103,6 +108,7 @@
         "validUntilDate": "2026-11-27",
         "vehicleNo": "KA 01 DM 0001",
         "visitDate": "2026-11-27",
+        "visitorIdentityId": "",
         "visitType": "scheduled",
         "workOrder": "WO-314"
       }
@@ -1042,9 +1048,11 @@
     "shiftHandovers": {
       "sourceSection": "shared",
       "fields": {
+        "dutyEndsAt": "string",
         "id": "string / number",
         "incomingGuard": "string",
         "keysHandedOver": "string",
+        "onDutyGuards": "array",
         "outgoingGuard": "string",
         "perimeterObservations": "string",
         "radiosTested": "string",
@@ -1054,9 +1062,11 @@
         "timestamp": "string"
       },
       "sample": {
+        "dutyEndsAt": "",
         "id": "DEMO-SHIFTHANDOVERS-001",
         "incomingGuard": "Sample incoming guard",
         "keysHandedOver": "Sample keys handed over",
+        "onDutyGuards": [],
         "outgoingGuard": "Sample outgoing guard",
         "perimeterObservations": "Sample perimeter observations",
         "radiosTested": "Sample radios tested",

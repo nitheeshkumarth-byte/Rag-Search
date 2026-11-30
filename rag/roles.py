@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 
-from .schema_registry import COLLECTIONS, WORKPLACE_COLLECTIONS
+from .schema_registry import WORKPLACE_COLLECTIONS
 from .search import Scope
 
 
@@ -15,17 +15,12 @@ FILTER_TYPES = {
     "approvalDepartment": str,
     "approverId": str,
     "materialTransit": bool,
+    "employeeId": str,
     "postId": str,
     "technicianId": str,
     "type": str,
-}
-FILTER_LABELS = {
-    "approvalDepartment": "approval department",
-    "approverId": "approver assignment",
-    "materialTransit": "material-transit status",
-    "postId": "security post",
-    "technicianId": "technician assignment",
-    "type": "record type",
+    "visitorIdentityId": str,
+    "workOrder": str,
 }
 
 
@@ -105,28 +100,7 @@ def role_scope(data, context):
                        for field, values in conditions)
                    for selected, conditions in filters if collection in selected)
 
-    sites_text = ", ".join(site.replace("-", " ").title() for site in sorted(sites))
-    notes = [f"Site access covers {sites_text}." if sites_text else "This role has no assigned sites."]
-    if restricted:
-        notes.append("This role can view restricted records that meet its other access rules.")
-    else:
-        notes.append("Restricted records require additional permissions.")
-    for selected, conditions in filters:
-        collections = ("Search results" if selected == allowed else
-                       ", ".join(sorted(COLLECTIONS[key].label for key in selected)))
-        labels = []
-        for field, values in conditions:
-            label = FILTER_LABELS[field]
-            if field == "postId":
-                label += f" ({', '.join(value.replace('-', ' ').title() for value in values)})"
-            elif field in {"approvalDepartment", "type"}:
-                label += f" ({', '.join(values)})"
-            elif field == "materialTransit" and values == (True,):
-                label += " (required)"
-            labels.append(label)
-        notes.append(f"{collections} are limited by {' or '.join(labels)}.")
-
-    return Scope(allowed, permits_record, aggregate_only=data["aggregateOnly"], access_notes=tuple(notes))
+    return Scope(allowed, permits_record, aggregate_only=data["aggregateOnly"])
 
 
 def load_roles(path=ROLES_FILE):

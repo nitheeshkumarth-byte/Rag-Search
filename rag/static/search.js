@@ -15,6 +15,11 @@ const answerPanel = document.querySelector('#answer-panel');
 const answerTitle = document.querySelector('#answer-title');
 const answerText = document.querySelector('#answer-text');
 const answerPoints = document.querySelector('#answer-points');
+const answerExplanation = document.querySelector('#answer-explanation');
+const explanationText = document.querySelector('#explanation-text');
+const sampleCreation = document.querySelector('#sample-creation');
+const sampleDescription = document.querySelector('#sample-description');
+const createSample = document.querySelector('#create-sample');
 const sourceCount = document.querySelector('#source-count');
 const pinnedPanel = document.querySelector('#pinned-panel');
 const pinnedSources = document.querySelector('#pinned-sources');
@@ -159,6 +164,9 @@ function clearResults() {
   answerPanel.hidden = true;
   answerPoints.replaceChildren();
   answerPoints.hidden = true;
+  answerExplanation.hidden = true;
+  sampleCreation.hidden = true;
+  createSample.onclick = null;
   sourceCount.hidden = true;
   pinnedPanel.hidden = true;
   matchingPanel.hidden = true;
@@ -220,17 +228,22 @@ function renderRecord(record, evidence = []) {
   return row;
 }
 
-function showResults({ results: records, summary, intent, answerPoints: localPoints, policyRules, aggregate_only, aggregations }, overview) {
+function showResults(output, overview) {
+  const { results: records, summary, explanation, intent, answerPoints: localPoints, aggregate_only, aggregations } = output;
+  const generated = overview ?? output;
   status.textContent = '';
   const warning = intent === 'conduct_warning';
   outputPanel.classList.toggle('conduct-warning', warning);
-  answerTitle.textContent = warning ? 'Warning' : (intent === 'workplace_policy' ? 'Workplace rules' : 'Answer');
-  for (const rule of policyRules ?? []) {
-    const row = document.createElement('li');
-    row.textContent = rule;
-    answerPoints.append(row);
+  answerTitle.textContent = warning ? 'Warning' : 'Answer';
+  explanationText.textContent = overview?.explanation ?? explanation ?? '';
+  answerExplanation.hidden = !explanationText.textContent;
+  if (output.sampleCreation) showSampleCreation(output);
+  if (generated.answerStatus === 'insufficient_evidence') {
+    answerText.textContent = generated.answer ?? summary;
+    answerPanel.hidden = false;
+    return;
   }
-  const evidence = overview?.answerStatus === 'grounded' ? overview.evidence ?? [] : localPoints ?? [];
+  const evidence = generated.answerStatus === 'grounded' ? generated.evidence ?? [] : localPoints ?? [];
   const evidenceById = new Map();
   for (const item of evidence) {
     if (!evidenceById.has(item.id)) evidenceById.set(item.id, []);
@@ -268,15 +281,50 @@ function showResults({ results: records, summary, intent, answerPoints: localPoi
   matchingPanel.hidden = results.childElementCount === 0;
 }
 
+function showSampleCreation({ requestId, sampleCreation: offer }) {
+  sampleCreation.hidden = false;
+  sampleDescription.textContent = offer.allowed
+    ? offer.description
+    : `${offer.description} Select Site Admin or Super Admin and run the search again to create it.`;
+  createSample.hidden = !offer.allowed;
+  if (!offer.allowed) return;
+  createSample.onclick = async () => {
+    const previousQuery = query.value;
+    status.textContent = 'Creating sample data…';
+    createSample.disabled = true;
+    submit.disabled = true;
+    if (role) role.disabled = true;
+    if (reset) reset.disabled = true;
+    let saved = false;
+    try {
+      await readJson('/api/input', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create_demo_data', requestId }),
+      });
+      saved = true;
+      sampleCreation.hidden = true;
+      status.textContent = 'Sample data created.';
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      createSample.disabled = false;
+      submit.disabled = false;
+      if (role) role.disabled = false;
+      if (reset) reset.disabled = false;
+    }
+    if (saved && previousQuery === query.value) form.requestSubmit();
+  };
+}
+
 form.addEventListener('submit', async event => {
   event.preventDefault();
   if (submit.disabled) return;
   closeSuggestions();
   clearResults();
-  const answerMode = answer?.value ?? 'auto';
+  const answerMode = answer?.value ?? 'adaptive';
   const payload = {
     query: query.value.trim(), role: role?.value || undefined,
-    answer: answerMode === 'true' ? 'deferred' : answerMode === 'auto' ? 'auto' : false,
+    answer: answerMode === 'true' ? 'deferred' : answerMode === 'false' ? false : answerMode,
   };
   if (mode) {
     Object.assign(payload, { limit: limit.valueAsNumber, mode: mode.value });
@@ -286,7 +334,7 @@ form.addEventListener('submit', async event => {
   }
   if (trace) trace.textContent = `POST /api/input\n${JSON.stringify(payload, null, 2)}`;
   outputPanel.hidden = false;
-  status.textContent = 'Searching…';
+  status.textContent = ['adaptive', 'agentic'].includes(answerMode) ? 'Searching and checking evidence…' : 'Searching…';
   submit.disabled = true;
   if (role) role.disabled = true;
   if (reset) reset.disabled = true;
@@ -313,17 +361,7 @@ mode?.addEventListener('change', () => {
   closeSuggestions();
   answer.disabled = mode.value === 'suggest';
   if (answer.disabled) answer.value = 'false';
-  else answer.value = 'auto';
-});
-
-document.querySelector('#workplace-rules').addEventListener('click', () => {
-  if (submit.disabled) return;
-  if (mode) {
-    mode.value = 'auto';
-    answer.disabled = false;
-  }
-  query.value = 'Show employee conduct and my role restrictions';
-  form.requestSubmit();
+  else answer.value = 'adaptive';
 });
 
 document.querySelector('.examples')?.addEventListener('click', event => {
@@ -340,6 +378,6 @@ document.querySelector('.examples')?.addEventListener('click', event => {
   limit.value = '10';
   mode.value = sample.dataset.mode || 'auto';
   answer.disabled = mode.value === 'suggest';
-  answer.value = sample.dataset.answer || (answer.disabled ? 'false' : 'auto');
+  answer.value = sample.dataset.answer || (answer.disabled ? 'false' : 'adaptive');
   form.requestSubmit();
 });

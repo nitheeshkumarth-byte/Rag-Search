@@ -41,6 +41,10 @@ PENDING_TICKET_STATUSES = frozenset({"pending", "open", "assigned", "in progress
 RECEPTION_REGISTRATION = re.compile(
     r"\b(?:registered|registrations?) (?:at|through|via) (?:the )?(?:reception(?: desk)?|front desk)\b"
 )
+LOUNGE_PRESENCE = re.compile(
+    r"\bwaiting (?:in|at|inside) (?:the )?(?:(?:visitor|reception) )?(?:lounge|waiting room|waiting area)\b"
+    r"|\b(?:lounge|waiting room|waiting area) occupancy\b"
+)
 MISSING_WORK_PERMIT = re.compile(
     r"\b(?:without |no |missing |(?:do not|don t|dont|does not|doesn t|did not|didn t|didnt) have )"
     r"(?:(?:a|an|the) )?work permits?\b"
@@ -64,7 +68,19 @@ VISITOR_MOVEMENTS = re.compile(
     + COUNT_DATE_SUFFIX
 )
 UNLOADING_VEHICLES = re.compile(
-    r"^(?:how many|count(?: of)?|total) vehicles? (?:that )?(?:entered|came in|checked in) (?:for unloading|to unload)"
+    r"^(?:how many|count(?: of)?|total) (?:vehicles? (?:that )?)?(?:entered|came in|checked in|went in(?:to)?) "
+    r"(?:for unloading|to unload|(?:(?:in(?:to)?|at) )?(?:the )?unloading (?:area|zone|bay))"
+    + COUNT_DATE_SUFFIX
+)
+EXPIRED_GATE_PASS_EXITS = re.compile(
+    r"^(?:how many|count(?: of)?|total) "
+    r"(?:(?:did not|didn t|didnt|haven t|havent|have not|not) (?:left|leave|checked out|check out|exited|exit)"
+    r"(?: the(?: site)?)?|still (?:inside|on ?site)|no (?:recorded )?exit) "
+    r"after (?:(?:the|their|a) )?(?:gate )?pass(?:es)? (?:expired|ended)"
+    + COUNT_DATE_SUFFIX
+)
+GUARDS_ON_DUTY = re.compile(
+    r"^(?:how many|count(?: of)?|total) (?:security )?(?:guards?|gaurds?) (?:are |were )?(?:currently )?on duty(?: now)?"
     + COUNT_DATE_SUFFIX
 )
 
@@ -80,7 +96,8 @@ class Plan:
 
 def plan_query(query, today):
     text = normalize(query)
-    if movement := (VISITOR_MOVEMENTS.fullmatch(text) or UNLOADING_VEHICLES.fullmatch(text)):
+    if movement := (VISITOR_MOVEMENTS.fullmatch(text) or UNLOADING_VEHICLES.fullmatch(text)
+                    or EXPIRED_GATE_PASS_EXITS.fullmatch(text) or GUARDS_ON_DUTY.fullmatch(text)):
         day = movement["day"]
         if day == "today":
             event_date = today
@@ -91,6 +108,10 @@ def plan_query(query, today):
         filters = (("date", event_date.isoformat()),) if event_date else ()
         if movement.re is UNLOADING_VEHICLES:
             return Plan("count", "gatePasses", filters, count_mode="unloading_vehicles")
+        if movement.re is EXPIRED_GATE_PASS_EXITS:
+            return Plan("count", "gatePasses", filters, count_mode="expired_gate_pass_exits")
+        if movement.re is GUARDS_ON_DUTY:
+            return Plan("count", "shiftHandovers", filters, count_mode="guards_on_duty")
         return Plan("count", "visitors", filters, count_mode="visitor_movements")
     phrase = f" {text} "
     collection = next((key for alias, key in ALIASES if f" {alias} " in phrase), None)
@@ -114,6 +135,9 @@ def plan_query(query, today):
     open_it = it_tickets and text.startswith("open ")
     if collection and (any(text == alias for alias, _ in ALIASES) or (not open_it and re.match(navigation, text))):
         return Plan("navigation", collection)
+    lounge_presence = collection in {None, "visitors"} and LOUNGE_PRESENCE.search(text)
+    if lounge_presence:
+        collection = "visitors"
 
     filters = []
     if missing_permit_entry:
@@ -159,7 +183,10 @@ def plan_query(query, today):
     if any(field == "resolvedDate" for field, _ in filters):
         filters.remove(("status", "resolved"))
 
-    if re.match(r"^(?:how many|count|number of|total)\b", text):
+    count_requested = re.match(r"^(?:how many|count|number of|total)\b", text)
+    if lounge_presence:
+        return Plan("count" if count_requested else "lounge_presence", collection, tuple(filters), count_mode="lounge_presence")
+    if count_requested:
         remainder = text
         if it_tickets:
             remainder = IT_TICKETS.sub(" ", remainder)
@@ -187,7 +214,8 @@ def plan_query(query, today):
             supported.add("with")
         if set(words(remainder)) - supported:
             raise ValueError("Counts support collection, status, date, reception registration, ticket assignment and resolution, "
-                             "visitor entries and exits, confirmed entries without work permits, overstay, and status grouping.")
+                             "visitor entries and exits, unloading vehicle entries, confirmed entries without work permits, "
+                             "overstay, and status grouping.")
         return Plan("count", collection, tuple(filters), " by status " in phrase)
     if re.match(r"^(?:summ[ae]rr?i[sz]e|summary of)\b", text):
         return Plan("summary", collection, tuple(filters))

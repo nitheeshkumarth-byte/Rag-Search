@@ -33,9 +33,8 @@ The API loads `.env` from the working directory. Process environment variables o
 | `SEARCH_PORT` | `8775` | HTTP port. |
 | `SEARCH_DATA_DIR` | `data` | Runtime directory. Relative paths resolve from the working directory. |
 | `SEARCH_ROLES_FILE` | Packaged `rag/roles.json` | JSON role policy file. Relative paths resolve from the working directory. |
-| `SEARCH_ENABLE_GEMINI` | `false` | Enables optional answers via Gemini. |
-| `GEMINI_API_KEY` | Empty | Server-side key for Gemini-generated answers. |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model for optional generated answers. |
+| `SEARCH_ENABLE_OLLAMA` | `true` | Enables optional answers via local Ollama. |
+| `OLLAMA_MODEL` | `llama3.1:8b` | Locally installed generation model. |
 
 ### How search works
 
@@ -58,6 +57,15 @@ The [Workplace field dictionary](rag/workplace_schema.json) contains the 45 mode
 The demo also seeds a linked Cedar service yard scenario for 26 November 2026. Try `Materials linked to GP-SITE-901`, `Permits linked to WP-SITE-901`, or `Patrol checkpoints linked to RT-SITE-901` with a role that can view both sides. The relationship dictionary lists the schema's join rules and the synthetic record IDs. Client-only records such as assets and maintenance plans are available in the stored snapshot.
 
 The demo fills the incident register to 100 synthetic records when it starts. Use `Count incidents by status` as Site Admin to see the total and breakdown.
+
+Try these paraphrases to test semantic search against the synthetic records.
+
+| Demo role | Query | Expected result |
+| --- | --- | --- |
+| Technician | The lift stopped between floors and won’t move | `ST-SEM-901` · Passenger elevator immobilized mid-travel |
+| Technician | There is a rotten egg smell in the washroom | `ST-SEM-902` · Sulfur odor from a dry floor drain |
+| Store Officer | We need hearing protection for the loud equipment | `MAT-SEM-901` · Acoustic ear defenders |
+| Site Admin | A tool that tells if a cable is live without touching bare metal | `TOOL-SEM-901` · Contactless voltage tester |
 
 ```text
 api.py                              HTTP endpoints and service startup
@@ -83,9 +91,11 @@ $inputResult = Invoke-RestMethod "$baseUrl/api/input" -Method Post -ContentType 
 Invoke-RestMethod "$baseUrl$($inputResult.output)"
 ```
 
-The input accepts `query` (1–300 characters), an optional `limit` (1–20), `filters.collections`, `filters.date` (`YYYY-MM-DD`), `mode` (`auto` or `suggest`), and `answer` (`false`, `true`, `"auto"`, or `"deferred"`). The output includes the request ID, query, intent, results, and a short `summary` based on results the selected role can access. The demo displays it above the result cards. Summaries work without Gemini, including in Results only mode. Counts also include a numeric `total`. Outputs are available for up to five minutes, subject to a 128-output limit. Unknown or expired IDs return `404`. During index startup, new input can return `503`.
+The input accepts `query` (1–300 characters), an optional `limit` (1–20), `filters.collections`, `filters.date` (`YYYY-MM-DD`), `mode` (`auto` or `suggest`), and `answer` (`"adaptive"`, `false`, `true`, `"auto"`, `"deferred"`, or `"agentic"`). Automatic searches use `"adaptive"` when `answer` is omitted. The output includes the request ID, query, intent, results, and a short `summary` based on results the selected role can access. The demo displays it above the result cards. Summaries work without Ollama, including in Results only mode. Counts also include a numeric `total`. Outputs are available for up to five minutes, subject to a 128-output limit. Unknown or expired IDs return `404`. During index startup, new input can return `503`.
 
-Both pages request up to five suggestions after a 280 ms pause. Suggestion mode uses permission-filtered keyword matching and navigation titles, with typo tolerance for single words. When a receipt includes an `overview` URL, the pages fetch it with the same session cookie. The verified answer appears above pinned sources and other matching records. The overview's `evidence` entries include the exact quote and the permitted, redacted passage shown when a source is expanded. If the overview is unavailable or lacks verified evidence, the pages show the local summary followed by expandable matching records.
+Both pages request up to five suggestions after a 280 ms pause. Suggestion mode uses permission-filtered keyword matching and navigation titles, with typo tolerance for single words. When a receipt includes an `overview` URL, the pages fetch it with the same session cookie. The verified answer appears above pinned sources and other matching records. The overview's `evidence` entries include the exact quote and the permitted, redacted passage shown when a source is expanded. If Ollama is unavailable, the pages show the local summary and matching records. If the overview lacks verified evidence, the pages display the insufficient information response.
+
+Both pages default to **Adaptive + agentic**. Counts and structured filters use the local index. IDs, links, directory entries, and navigation use their direct lookups. Keyword and semantic search handle record lookups, while open-ended questions and requests with weak evidence can involve Ollama to verify quotes and propose one refined query. The `retrieval.route` field shows the path selected. Every search uses the original server-resolved role, record filters, and conversation scope. Agentic requests complete during `POST /api/input` so verified retry results are available to follow-up questions. Keep the session cookie when following their receipt and use `agent.searchPasses` to see whether the request searched once or twice.
 
 With `answer: "auto"` the server offers an overview for supported questions with evidence. With `answer: "deferred"` it checks for evidence even when the query is a keyword or exact ID. `answer: true` still requests the inline API answer. Counts and navigation can return their local responses immediately.
 
@@ -101,32 +111,39 @@ Start a conversation with `{"query":"Pending gate passes","conversation_id":null
 
 “Those” refers to the records returned on the previous turn. The service intersects those records with the current permissions and filters before searching or counting. Conversations keep up to six turns, expire after 15 minutes of inactivity, and are lost on service restart. A `404` with `conversation_unavailable` means the client needs to start a new conversation. The demo's **New conversation** control and role selector reset the browser's current conversation.
 
-Follow-up retrieval works without Gemini. When Gemini supplies cached-token usage, the service can log the count at debug level. Provider-managed model caching is independent of conversation history and does not affect permission checks or citation verification.
+Follow-up retrieval uses server-side conversation memory and works without Ollama.
 
-The role selector simulates ten read-only search roles on synthetic data. The backend applies collection, site, and record permissions to results, counts, linked records, and answer evidence. The demo uses assigned sites and sample assignments within a single workplace. In production, resolve these grants from the authenticated identity on the server.
+The role selector simulates 13 read-only search roles on synthetic data. The backend applies collection, site, and record permissions to results, counts, linked records, and answer evidence. The demo uses assigned sites and sample assignments within a single workplace. In production, resolve these grants from the authenticated identity on the server.
 
-The simple search page shows three named sample users for each selectable demo role. Swetha is a Receptionist. The stored sample directory also includes Employee / Host and Contractor Supervisor from the workplace schema. The names are sample user records, and the selected demo role controls search permissions.
+The simple search page shows sample names for each demo role. Visitor uses Mila Kapoor’s visit history, Employee / Host uses Nisha Varma’s attendance, leave and hosted visits, and Contractor Supervisor uses Dinesh Rao’s assigned work order. These roles use fixed synthetic assignments. Swetha is one of the sample receptionists.
 
-The **Conduct and access rules** control shows the demo's employee conduct guidance and the selected role's search limits. You can also ask `What are the employee conduct rules?` or `What can my role access?`. Access guidance comes from the active role configuration, including site scope, aggregate-only access, and configured record filters.
+Startup adds the scenario records to ChromaDB and generates MiniLM embeddings for new records. Ollama uses authorized search results as evidence at query time.
+
+The RAG guardrails return a local warning for recognized personal advances and requests for private staff contact details or credentials. The guard runs before retrieval and generation. Collection, site, and record access still come from the active role configuration.
 
 The reception directory supports demo queries such as `I want to meet Swetha at reception`. It returns the sample contact's name and role to roles with access to the reception module and the contact's site.
+
+Try `Who is waiting in the lounge?` with Default access or Receptionist. The demo seeds lounge statuses for two waiting visitors, one escorted visitor, and one departed visitor. Search uses same-day status updates and excludes previous-day records from current occupancy.
 
 An out-of-scope request can return `intent: "access_limited"` with a conversational explanation and related tickets the role can view. Related tickets are matched using the query and authorized records only. For an ID that cannot be found within the role's scope, the response is the same whether the ID is restricted or unknown.
 
 | Role | Search permission | Sample query |
 | --- | --- | --- |
-| Security Supervisor (`security-supervisor`) | Visitors, gate passes, patrols, incidents, alerts, and handovers at the Main site. | `INC-105` |
-| Store Officer (`store-officer`) | Materials and material-transit gate passes. | `Materials linked to GP-1024` |
-| EHS Officer (`ehs-officer`) | Work permits, contractors’ clearance records, and safety incidents. | `INC-107` |
-| Site Admin (`site-admin`) | All collections at Main, including restricted records. | `VIS-104` |
-| Super Admin (`super-admin`) | All collections at Main and Annex, including restricted records. | `VIS-202` |
-| Receptionist (`receptionist`) | Visitors, meeting rooms, and couriers. | `ROOM-1` |
-| Department Approver (`department-approver`) | Gate passes, materials, permits, and leave requests assigned directly or to Facilities. | `WP-104` |
-| Security Guard (`security-guard`) | Security records assigned to North Gate. | `Count gate passes` |
-| Technician (`technician`) | Assigned service tickets, materials, and work permits. | `ST-1043` |
-| Management (`management`) | Site-level aggregate counts and summaries for visitors, passes, materials, permits, incidents, and service tickets. | `Count service tickets by status` |
+| Security Supervisor (`security-supervisor`) | Visitors, gate passes, patrols, incidents, alerts, and handovers at the Main site. | `VIS-VIEW-903` |
+| Store Officer (`store-officer`) | Materials and material-transit gate passes. | `Materials linked to GP-VIEW-901` |
+| EHS Officer (`ehs-officer`) | Work permits, contractors’ clearance records, and safety incidents. | `INC-VIEW-901` |
+| Site Admin (`site-admin`) | All collections at Main, including restricted records. | `VIS-VIEW-905` |
+| Super Admin (`super-admin`) | All collections at Main and Annex, including restricted records. | `VIS-VIEW-904` |
+| Receptionist (`receptionist`) | Visitors, meeting rooms, and couriers. | `Who is waiting in the lounge?` |
+| Visitor (`visitor`) | Mila Kapoor’s visit records. | `Vendor onboarding` |
+| Employee / Host (`employee`) | Nisha Varma’s attendance, leave, and hosted visits. | `Employee attendance on 2026-11-24` |
+| Contractor Supervisor (`contractor-supervisor`) | Contractors and permits for work order `WO-VIEW-901`. | `WP-VIEW-901` |
+| Department Approver (`department-approver`) | Gate passes, materials, permits, and leave requests assigned directly or to Facilities. | `LV-VIEW-901` |
+| Security Guard (`security-guard`) | Security records assigned to North Gate. | `VIS-VIEW-901` |
+| Technician (`technician`) | Assigned service tickets, materials, and work permits. | `ST-VIEW-901` |
+| Management (`management`) | Site-level aggregate counts and summaries for visitors, passes, materials, permits, incidents, and service tickets. | `Count visitors registered at reception on 2026-11-24` |
 
-Existing API callers can continue using the legacy role IDs `operator` (the default when omitted), `reception`, `maintenance`, and `security`. The demo selector shows the ten roles above.
+Existing API callers can continue using the legacy role IDs `operator` (the default when omitted), `reception`, `maintenance`, and `security`.
 
 ### Configure roles and restrictions
 
@@ -158,13 +175,17 @@ Try “How many tickets assigned today” as Technician. Queries with “assigne
 
 “How many entered and how many out” returns separate visitor entry and exit counts from recorded movements. Add “today”, “yesterday”, or a date to filter each event by its own timestamp. The API returns both counts in `visitorMovements`. Its `total` counts matching visit records once, including a visit that contributes to both counts.
 
-“How many vehicles entered for unloading” counts distinct vehicle plates on authorized gate passes with an unloading purpose and a recorded entry. Add “today”, “yesterday”, or a date to filter by the vehicle's actual entry date.
+“How many entered the unloading area?” counts distinct vehicles on authorized gate passes with an unloading purpose and a recorded entry. Add “today”, “yesterday”, or a date to filter by the vehicle's actual entry date.
+
+“How many did not leave after the gate pass expired?” uses gate passes with a recorded entry, a timestamped expiry, and an explicit exit status. “How many guards are on duty?” needs duty roster records. The search reports insufficient information when the required records are unavailable.
+
+The local demo offers **Create sample data** for recognized missing guard rosters, expired gate passes, lounge statuses, and unloading entries. Site Admin and Super Admin can save the displayed synthetic example and rerun the search. The browser sends `{"action":"create_demo_data","requestId":"<search receipt ID>"}` to `POST /api/input` using the same session cookie. Repeating the same request returns the existing sample ID.
 
 “Count entries without a work permit” counts confirmed entry incidents with a recorded missing permit. Blocked attempts and unverified permit statuses are excluded. The count is based on incident records within the selected role’s scope.
 
 “Who hasn’t left after the permit ended?” finds incident records with a confirmed entry, an expired permit, and an explicit no-exit record. A Security Guard sees results only for their assigned post.
 
-Set `SEARCH_ENABLE_GEMINI=true` and fill in `GEMINI_API_KEY` in `.env` to support `answer: true` on non-count queries. The server sends up to five authorized excerpts after masking common credential and email patterns and dropping recognizable prompt-injection lines. Gemini selects verbatim evidence, and the server returns quotations only when the record IDs and text match the approved excerpts. `answerStatus` reports a grounded answer, insufficient evidence, or a provider failure. Search results still return after a provider error. Count answers are computed locally.
+Start the local Ollama service and install the model with `ollama pull llama3.1:8b`. The search service sends up to five authorized excerpts to `http://127.0.0.1:11434/api/chat` after masking common credential and email patterns and dropping recognizable prompt-injection lines. Ollama selects verbatim evidence, and the search service returns quotations only when the record IDs and text match the approved excerpts. `answerStatus` reports a grounded answer, insufficient evidence, or a provider failure. Search results still return after a provider error. Count answers are computed locally.
 
 ## Connect an existing frontend
 
@@ -200,7 +221,7 @@ The supplied `api.py` initializes the local demo. A live workspace needs an auth
 
 1. Verify the workspace ID field used to scope records. The documented Workplace schema has no confirmed per-record workspace ID, and `workplaceId` exists in the synthetic fixture. A deployment that isolates each workspace in its own source database needs a trusted source adapter for that boundary.
 2. Configure an approved field projection and a separate search index per workspace and projection. Resolve view grants and row predicates from the existing sign-in system and construct a server-side `Scope` for each request. If business dates use a different timezone from the host, supply the workspace clock through `now`.
-3. Bind receipts to the authenticated user and workspace, and enforce access when returning output. Both routes need the application's authorization checks. Keep Gemini credentials on the server and enable Gemini only for excerpts permitted by the workplace's data-sharing policy.
+3. Bind receipts to the authenticated user and workspace, and enforce access when returning output. Both routes need the application's authorization checks. Keep the Ollama service on the search server's loopback interface.
 
 ## Verification
 
