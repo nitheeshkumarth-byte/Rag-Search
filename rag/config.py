@@ -15,6 +15,7 @@ class Settings:
     bind_host: str
     roles_file: Path | None = None
     database_url: str | None = None
+    identities_file: Path | None = None
 
     @classmethod
     def from_environment(cls, *, port=None):
@@ -38,4 +39,7 @@ class Settings:
         roles_setting = os.environ.get("SEARCH_ROLES_FILE", "").strip()
         roles_file = (workspace / Path(roles_setting).expanduser()).resolve() if roles_setting else None
         database_url = os.environ.get("SEARCH_DATABASE_URL", "").strip() or None
-        return cls(port, data_directory.resolve(), ollama_setting == "true", bind_host, roles_file, database_url)
+        identity_setting = os.environ.get("SEARCH_API_IDENTITIES_FILE", "").strip()
+        identities_file = (workspace / Path(identity_setting).expanduser()).resolve() if identity_setting else None
+        return cls(port, data_directory.resolve(), ollama_setting == "true", bind_host, roles_file,
+                   database_url, identities_file)

@@ -120,4 +120,6 @@ def agent_search(search, scope, initial, query, *, limit, collections, record_da
     latest = insufficient_result(initial["query"])
     if searches == 2:
         latest["explanation"] = "I tried a second search. The available records still did not support an answer."
+    if initial["results"]:
+        return {**initial, **NO_EVIDENCE, "agent": {"searchPasses": searches}}
     return {**latest, "agent": {"searchPasses": searches}}

@@ -1,8 +1,11 @@
 """Evaluate real MiniLM and pgvector retrieval against synthetic Workplace data."""
 
 import argparse
+import json
+from math import ceil, log2
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from types import SimpleNamespace
 
 from rag.collection_samples import collection_samples
@@ -67,9 +70,53 @@ PERSPECTIVE_CASES = (
 )
 
 
+def measure_ranking(search, path, k=5, *, verbose=True):
+    cases = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if not cases:
+        raise ValueError("The ranking benchmark has no queries.")
+    recall, precision, mrr, ndcg, latency = [], [], [], [], []
+    details = []
+    for case in cases:
+        labels = case["relevance"]
+        start = perf_counter()
+        output = search.search(case["query"], DEMO_CONFIG.roles[case["role"]][1], limit=k)
+        latency.append((perf_counter() - start) * 1000)
+        ids = [row["id"] for row in output["results"]]
+        grades = [labels.get(record_id, 0) for record_id in ids]
+        hits = sum(grade > 0 for grade in grades)
+        recall.append(hits / len(labels))
+        precision.append(hits / k)
+        mrr.append(next((1 / rank for rank, grade in enumerate(grades, 1) if grade), 0))
+        actual = sum((2**grade - 1) / log2(rank + 1) for rank, grade in enumerate(grades, 1))
+        ideal = sum((2**grade - 1) / log2(rank + 1)
+                    for rank, grade in enumerate(sorted(labels.values(), reverse=True)[:k], 1))
+        ndcg.append(actual / ideal)
+        missing = [key for key in labels if key not in ids]
+        details.append({"query": case["query"], "role": case["role"], "returned": ids, "missing": missing,
+                        "relevant": len(labels), "hits": hits, "recall": recall[-1], "ndcg": ndcg[-1]})
+        if verbose:
+            print(f"Ranking | {case['query']} | returned={ids} | missing judged matches={missing}")
+    metrics = {name: sum(values) / len(cases) for name, values in
+               (("Recall", recall), ("Precision", precision), ("MRR", mrr), ("NDCG", ndcg))}
+    for name, value in metrics.items():
+        print(f"{name}@{k}: {value:.3f}")
+    metrics["p95_ms"] = sorted(latency)[ceil(.95 * len(cases)) - 1]
+    print(f"Retrieval p95: {metrics['p95_ms']:.1f} ms ({len(cases)} synthetic queries)")
+    per_role = {role: {
+                "cases": len(rows), "recall": sum(row["recall"] for row in rows) / len(rows),
+                "ndcg": sum(row["ndcg"] for row in rows) / len(rows)}
+                for role in sorted({row["role"] for row in details})
+                if (rows := [row for row in details if row["role"] == role])}
+    return {**metrics, "microRecall": sum(row["hits"] for row in details) / sum(row["relevant"] for row in details),
+            "macroRoleRecall": sum(row["recall"] for row in per_role.values()) / len(per_role),
+            "perRole": per_role,
+            "queries": details}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", type=Path, default=Path(__file__).with_name("data") / "models")
+    parser.add_argument("--ranking", type=Path, help="Run ranked retrieval metrics on a labeled JSONL benchmark")
     args = parser.parse_args()
     passed = 0
     with TemporaryDirectory() as directory, open_store(
@@ -97,6 +144,15 @@ def main():
         passed += success
         schema = load_workplace_schema()
         initialize_site_sample(search, schema)
+        if args.ranking:
+            measure_ranking(search, args.ranking)
+        query = "Meeting room monitor is unable to pair with staff laptops"
+        visible = search.search(query, DEMO_CONFIG.roles["site-admin"][1])
+        restricted = search.search(query, DEMO_CONFIG.roles["technician"][1])
+        success = ([row["id"] for row in visible["results"]][:1] == ["ST-IT-903"]
+                   and all(row["id"] != "ST-IT-903" for row in restricted["results"]))
+        print(f"{'PASS' if success else 'FAIL'} display connection paraphrase and technician scope")
+        passed += success
         for role, query, expected in SEMANTIC_CASES:
             result = search.search(query, DEMO_CONFIG.roles[role][1], limit=1)
             ids = [row["id"] for row in result["results"]]
@@ -174,7 +230,7 @@ def main():
         success = tables == 39 and linked == 1
         print(f"{'PASS' if success else 'FAIL'} normalized IFMS database | tables={tables} | stock-to-material links={linked}")
         passed += success
-    total = len(CASES) + len(SEMANTIC_CASES) + len(INSUFFICIENT_CASES) + len(PERSPECTIVE_CASES) + len(examples) + 7
+    total = len(CASES) + len(SEMANTIC_CASES) + len(INSUFFICIENT_CASES) + len(PERSPECTIVE_CASES) + len(examples) + 8
     print(f"{passed}/{total} retrieval evaluations passed")
     return 0 if passed == total else 1
 

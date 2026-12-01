@@ -190,6 +190,7 @@ function clearResults() {
 }
 
 async function loadOverview(path, output) {
+  showResults(output);
   const controller = new AbortController();
   overviewRequest = controller;
   status.textContent = '';
@@ -197,7 +198,28 @@ async function loadOverview(path, output) {
   answerPanel.hidden = false;
   let overview;
   try {
-    overview = await readJson(path, { signal: controller.signal });
+    if (new URL(path, location.href).searchParams.get('overview') === 'stream') {
+      overview = await new Promise((resolve, reject) => {
+        const stream = new EventSource(path);
+        const complete = value => {
+          stream.close();
+          resolve(value);
+        };
+        stream.addEventListener('overview', event => {
+          try {
+            complete(JSON.parse(event.data));
+          } catch (error) {
+            stream.close();
+            reject(error);
+          }
+        });
+        stream.addEventListener('unavailable', () => complete(undefined));
+        stream.onerror = () => complete(undefined);
+        controller.signal.addEventListener('abort', () => complete(undefined), { once: true });
+      });
+    } else {
+      overview = await readJson(path, { signal: controller.signal });
+    }
   } catch {
     // The local summary can still answer the query when the overview request fails.
   }
@@ -244,16 +266,22 @@ function renderRecord(record, evidence = []) {
 }
 
 function showResults(output, overview) {
-  const { results: records, summary, explanation, intent, answerPoints: localPoints, aggregate_only, aggregations } = output;
+  const { results: initialRecords, summary, explanation, intent, answerPoints: localPoints, aggregate_only, aggregations } = output;
   const generated = overview ?? output;
+  const records = [...new Map([...initialRecords, ...(overview?.matchingRecords ?? [])]
+    .map(record => [`${record.collection}:${record.id}`, record])).values()];
+  answerPoints.replaceChildren();
+  pinnedSources.replaceChildren();
+  results.replaceChildren();
   status.textContent = '';
   const warning = intent === 'conduct_warning';
   outputPanel.classList.toggle('conduct-warning', warning);
-  answerTitle.textContent = warning ? 'Warning' : intent === 'chat' ? 'General answer' : 'Answer';
+  const conversational = intent === 'chat' || generated.answerStatus === 'conversational';
+  answerTitle.textContent = warning ? 'Warning' : conversational ? 'General answer' : 'Answer';
   explanationText.textContent = overview?.explanation ?? explanation ?? '';
   answerExplanation.hidden = !explanationText.textContent;
   if (output.sampleCreation) showSampleCreation(output);
-  if (generated.answerStatus === 'insufficient_evidence') {
+  if (generated.answerStatus === 'insufficient_evidence' && !records.length) {
     answerText.textContent = generated.answer ?? summary;
     answerPanel.hidden = false;
     return;
@@ -280,7 +308,7 @@ function showResults(output, overview) {
     row.append(/[.!?…]$/.test(point) ? point : `${point}.`);
     answerPoints.append(row);
   }
-  answerText.textContent = summary;
+  answerText.textContent = conversational ? generated.answer ?? summary : summary;
   answerPoints.hidden = answerPoints.childElementCount === 0;
   answerPanel.hidden = false;
   if (aggregate_only) {

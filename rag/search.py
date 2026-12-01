@@ -38,6 +38,11 @@ SEARCH_FILLER = frozenset(
 VECTOR_DISTANCE_LIMIT = 0.68
 STRONG_VECTOR_DISTANCE = 0.58
 VECTOR_DISTANCE_GAP = 0.06
+CONNECTION_FAILURE = re.compile(
+    r"\b(?:fails? to|cannot|can't|can’t|won't|won’t|will not|could not|unable to)\s+(?:connect|pair)\b",
+    re.IGNORECASE,
+)
+DISPLAY_DEVICE = re.compile(r"\b(?:screens?|monitors?|displays?)\b", re.IGNORECASE)
 RELATED_TICKET_IGNORED = frozenset(word for alias, _ in ALIASES for word in words(alias)) | frozenset(
     "about access answer anyone assigned can could data details find from give have help here information linked "
     "closed currently latest looking many matching missing only open pending please priority recent related resolved "
@@ -250,9 +255,12 @@ class MiniLM:
 
 
 class WorkplaceSearch:
+    vector_distance_limit = VECTOR_DISTANCE_LIMIT
+    strong_vector_distance = STRONG_VECTOR_DISTANCE
+
     def __init__(self, path: Path, *, workplace_field, workplace_id, embedder,
                  projection=None, now=lambda: datetime.now().astimezone(), demo_catalog=False, vector_client=None,
-                 database_client=None):
+                 database_client=None, embedding_revision=None):
         if not workplace_field or not workplace_id:
             raise ValueError("An explicit workplace scope is required")
         self.path = path
@@ -291,6 +299,8 @@ class WorkplaceSearch:
             index_fields["shiftHandovers"].remove("onDutyGuards")
             index_fields["shiftHandovers"].remove("dutyEndsAt")
         identity = json.dumps([namespace, workplace_field, workplace_id, index_fields], sort_keys=True)
+        if embedding_revision is not None:
+            identity = json.dumps([identity, embedding_revision])
         name = "workplace-" + sha256(identity.encode()).hexdigest()[:32]
         if database_client is not None and vector_client is not None:
             raise ValueError("Choose one search store")
@@ -463,13 +473,23 @@ class WorkplaceSearch:
         if not prefix and re.search(r"\bcools? (?:the )?building\b", query, re.IGNORECASE):
             retrieval_query = re.sub(r"\bcools? (?:the )?building\b", "air conditioning", query, flags=re.IGNORECASE)
             retrieval_query = re.sub(r"\blosing gas\b", "refrigerant leaking", retrieval_query, flags=re.IGNORECASE)
-        terms = list(dict.fromkeys(term for term in words(retrieval_query) if prefix or term not in SEARCH_FILLER))[:40]
+        display_issue = not prefix and DISPLAY_DEVICE.search(retrieval_query) and CONNECTION_FAILURE.search(retrieval_query)
+
+        def keyword_terms(text):
+            if display_issue:
+                text = CONNECTION_FAILURE.sub("connection failure", text)
+                text = DISPLAY_DEVICE.sub("display", text)
+            return words(text)
+
+        terms = list(dict.fromkeys(term for term in keyword_terms(retrieval_query)
+                                   if prefix or term not in SEARCH_FILLER))[:40]
         if not terms or not documents:
             return {}
         corpus = {}
         for key, record in documents.items():
-            counts = Counter(words(f"{record.text} {' '.join(record.identifiers)}"))
-            counts.update({term: 4 * count for term, count in Counter(words(record.title)).items()})
+            counts = Counter(keyword_terms(record.text))
+            counts.update(words(" ".join(record.identifiers)))
+            counts.update({term: 4 * count for term, count in Counter(keyword_terms(record.title)).items()})
             corpus[key] = counts
         lengths = {key: sum(counts.values()) for key, counts in corpus.items()}
         average_length = sum(lengths.values()) / len(corpus) or 1
@@ -505,9 +525,9 @@ class WorkplaceSearch:
             # A weaker semantic hit needs full keyword support or a clear lead over the next record.
             separated = len(ranked) > 1 and ranked[1][1] - ranked[0][1] >= VECTOR_DISTANCE_GAP
             for index, (key, distance) in enumerate(ranked):
-                if distance > VECTOR_DISTANCE_LIMIT:
+                if distance > self.vector_distance_limit:
                     break
-                if distance <= STRONG_VECTOR_DISTANCE or key in supported or (index == 0 and separated):
+                if distance <= self.strong_vector_distance or key in supported or (index == 0 and separated):
                     semantic.append(key)
         supported.update(semantic)
         keywords = sorted(supported & keyword_scores.keys(), key=lambda key: (-keyword_scores[key], key))
@@ -526,7 +546,8 @@ class WorkplaceSearch:
         evidence = [(key, record.text, record.attrs, record.links) for key, record in sorted(records.items())]
         if contacts:
             evidence.append(("reception-directory", contacts))
-        return sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+        policy = [self.workplace_id, sorted(scope.collections), scope.aggregate_only]
+        return sha256(json.dumps([policy, evidence], sort_keys=True).encode()).hexdigest()
 
     def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None,
                for_evidence=False):

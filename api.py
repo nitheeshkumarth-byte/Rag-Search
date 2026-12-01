@@ -3,13 +3,16 @@
 import argparse
 from contextlib import nullcontext
 from datetime import date, timedelta
+from functools import partial
 from html import escape
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
+import os
 from pathlib import Path
 import re
-from threading import Event, Lock
+from threading import Event, Lock, Thread
 from time import monotonic
 from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
@@ -21,14 +24,16 @@ from rag.config import Settings
 from rag.conversation import ConversationBusy, ConversationStore, ConversationUnavailable, Turn, resolve_followup
 from rag.demo import demo_records
 from rag.demo_creation import DEMO_WRITERS, SAMPLE_TYPES, create_sample
-from rag.generate import generate_answer
+from rag.generate import generate_answer, warm_ollama
 from rag.guardrails import INSTRUCTION, NO_EVIDENCE, guard_workplace_query, ground_answer, prepare_excerpts, redact
 from rag.ifms_demo import initialize_ifms_demo
+from rag.identity import ApiIdentities
 from rag.migrate import read_legacy_records
 from rag.postgres import open_store
 from rag.roles import ROLES_FILE, load_roles
 from rag.schema_registry import COLLECTIONS
 from rag.search import MiniLM, WorkplaceSearch
+from rag.shadow import ShadowSearch
 from rag.site_sample import SAMPLE_ROLE_USERS
 from rag.workplace_schema import initialize_demo_schema
 
@@ -143,12 +148,16 @@ def ticket_answer_points(records):
 
 
 class SearchServer(ThreadingHTTPServer):
-    def __init__(self, port, search, ollama_enabled, *, bind_host="127.0.0.1", role_config=None):
+    def __init__(self, port, search, ollama_enabled, *, bind_host="127.0.0.1", role_config=None, shadow=None,
+                 identities=None):
+        if identities is not None and bind_host != "127.0.0.1":
+            raise ValueError("Authenticated API mode must listen on loopback behind the trusted application.")
         if role_config is None:
             role_config = load_roles()
         super().__init__((bind_host, port), Handler)
         self.search = search
-        self.demo_writes = search.demo_catalog and bind_host == "127.0.0.1"
+        self.identities = identities
+        self.demo_writes = identities is None and search.demo_catalog and bind_host == "127.0.0.1"
         self.ollama_enabled = ollama_enabled
         self.roles = role_config.roles
         self.visible_roles = role_config.visible_roles
@@ -157,6 +166,7 @@ class SearchServer(ThreadingHTTPServer):
         self.outputs = {}
         self.outputs_lock = Lock()
         self.conversations = ConversationStore()
+        self.shadow = shadow
 
     def save_output(self, result, *, binding=None, overview_query=None):
         request_id = uuid4().hex
@@ -204,12 +214,29 @@ class Handler(BaseHTTPRequestHandler):
             origin is None or origin == f"http://{host}"
         )
 
+    def authenticate_api(self):
+        identities = getattr(self.server, "identities", None)
+        if identities is None:
+            return True
+        try:
+            self.identity = identities.resolve(self.headers.get("Authorization", ""))
+        except (OSError, ValueError):
+            self.send_json(503, {"error": "API identity could not be verified."})
+            return False
+        if self.identity is None:
+            self.send_json(401, {"error": "A valid API bearer credential is required."})
+            return False
+        return True
+
     def do_GET(self):
         if not self.local_request():
             self.send_json(403, {"error": "Use the local application address."})
             return
         target = urlsplit(self.path)
         if target.path in ASSETS:
+            if getattr(self.server, "identities", None) is not None:
+                self.send_json(404, {"error": "The demo interface is disabled in authenticated API mode."})
+                return
             filename, content_type = ASSETS[target.path]
             body = (STATIC / filename).read_bytes()
             if target.path in {"/", "/search"}:
@@ -237,7 +264,8 @@ class Handler(BaseHTTPRequestHandler):
         if target.path != "/api/output":
             self.send_json(404, {"error": "Endpoint not found."})
             return
-        self.get_output(target.query)
+        if self.authenticate_api():
+            self.get_output(target.query)
 
     def do_POST(self):
         if not self.local_request():
@@ -245,6 +273,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if urlsplit(self.path).path != "/api/input":
             self.send_json(404, {"error": "Endpoint not found."})
+            return
+        if not self.authenticate_api():
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
@@ -296,6 +326,8 @@ class Handler(BaseHTTPRequestHandler):
         return f"search_session_{self.server.server_port}"
 
     def session_id(self):
+        if (identity := getattr(self, "identity", None)) is not None:
+            return identity.binding
         try:
             cookie = SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name)
         except CookieError:
@@ -317,7 +349,10 @@ class Handler(BaseHTTPRequestHandler):
         result, binding, overview_query = entry
         if binding is not None:
             owner, role, revision = binding
-            if self.session_id() != owner or params.get("role", [self.server.default_role]) != [role] or role not in self.server.roles:
+            identity = getattr(self, "identity", None)
+            default_role = identity.role if identity else self.server.default_role
+            if (self.session_id() != owner or params.get("role", [default_role]) != [role]
+                    or role not in self.server.roles or (identity and identity.role != role)):
                 self.send_json(404, {"error": "Search output is unavailable or expired."})
                 return
             if revision is not None:
@@ -329,25 +364,57 @@ class Handler(BaseHTTPRequestHandler):
                 if current != revision:
                     self.send_json(404, {"error": "Search output is unavailable or expired."})
                     return
-        if params.get("overview") == ["1"]:
+        if params.get("overview") in (["1"], ["stream"]):
             if binding is None or overview_query is None or not self.server.ollama_enabled:
                 self.send_json(404, {"error": "An AI overview is unavailable for this search."})
                 return
+            streaming = params.get("overview") == ["stream"]
+            if streaming:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-store, no-transform")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                if not self.overview_event("pending", {"requestId": ids[0]}):
+                    return
             try:
-                overview = self.generate_overview(result, overview_query)
+                overview = overview_query() if callable(overview_query) else self.generate_overview(result, overview_query)
             except ValueError:
                 overview = {"answerStatus": "unavailable", "sources": []}
             try:
                 current = self.server.search.scope_revision(self.server.roles[role][1])
+                if identity is not None and self.server.identities.resolve(self.headers.get("Authorization", "")) != identity:
+                    current = None
             except Exception:
-                self.send_json(503, {"error": "Search scope could not be verified."})
+                if streaming:
+                    self.overview_event("unavailable", {"answerStatus": "unavailable"})
+                else:
+                    self.send_json(503, {"error": "Search scope could not be verified."})
                 return
             if current != revision:
-                self.send_json(404, {"error": "Search output is unavailable or expired."})
+                if streaming:
+                    self.overview_event("unavailable", {"answerStatus": "unavailable"})
+                else:
+                    self.send_json(404, {"error": "Search output is unavailable or expired."})
                 return
-            self.send_json(200, {"requestId": ids[0], **overview})
+            response = {"requestId": ids[0], **overview}
+            if streaming:
+                self.overview_event("overview", response)
+            else:
+                self.send_json(200, response)
             return
         self.send_json(200, {"requestId": ids[0], **result})
+
+    def overview_event(self, name, payload):
+        try:
+            self.wfile.write(f"event: {name}\ndata: {json.dumps(payload)}\n\n".encode())
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return False
+        return True
 
     def post_input(self, query, payload):
         try:
@@ -355,7 +422,11 @@ class Handler(BaseHTTPRequestHandler):
             filters = payload.get("filters", {})
             mode = payload.get("mode", "auto")
             wants_answer = payload.get("answer", "adaptive" if mode == "auto" else False)
-            role = payload.get("role", self.server.default_role)
+            identity = getattr(self, "identity", None)
+            role = payload.get("role", identity.role if identity else self.server.default_role)
+            if identity is not None and role != identity.role:
+                self.send_json(403, {"error": "The requested role is outside this credential's scope."})
+                return
             if not isinstance(role, str) or role not in self.server.roles:
                 raise ValueError("Choose a supported demo role.")
             if (not isinstance(filters, dict) or filters.keys() - {"collections", "date"}
@@ -372,9 +443,9 @@ class Handler(BaseHTTPRequestHandler):
             if collections is not None and (not isinstance(collections, list) or
                                             any(not isinstance(key, str) or key not in COLLECTIONS for key in collections)):
                 raise ValueError("Collection filters must be a list of collection names.")
-            deferred = wants_answer in ("auto", "deferred")
+            deferred = wants_answer in ("auto", "deferred", "stream", "agentic-stream")
             agentic = wants_answer == "agentic"
-            adaptive = wants_answer == "adaptive"
+            adaptive = wants_answer in ("adaptive", "agentic-stream")
             if (mode not in ("auto", "suggest") or (type(wants_answer) is not bool and not (deferred or agentic or adaptive))
                     or (mode == "suggest" and wants_answer)):
                 raise ValueError("Use auto or suggest mode. Answers require auto mode.")
@@ -384,7 +455,7 @@ class Handler(BaseHTTPRequestHandler):
             label, scope = self.server.roles[role]
             use_history = "conversation_id" in payload
             conversation_id = payload.get("conversation_id")
-            bind_output = use_history or deferred or agentic
+            bind_output = identity is not None or use_history or deferred or agentic
             owner = self.session_id() if bind_output else None
             if bind_output and conversation_id is None and owner is None:
                 owner = self.new_session = uuid4().hex
@@ -411,7 +482,12 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     result = self.server.search.search(effective, scope, limit=limit, collections=collections, mode=mode,
                                                        record_date=record_date, candidate_keys=keys)
+                    shadow = getattr(self.server, "shadow", None)
+                    if shadow is not None and mode == "auto" and safe_search_text(effective):
+                        shadow.submit(effective, scope, result, {"limit": limit, "collections": collections,
+                                      "mode": mode, "record_date": record_date, "candidate_keys": keys})
                 route = choose_route(query, result) if adaptive else None
+                overview_query = None
                 if (agentic or route == "agentic") and blocked is None and not greeting:
                     if not safe_search_text(query) or not safe_search_text(effective):
                         route = "guarded"
@@ -424,10 +500,15 @@ class Handler(BaseHTTPRequestHandler):
                                 owner = self.new_session = uuid4().hex
                             binding = (owner, role, adaptive_revision)
                             bind_output = True
-                        result = agent_search(self.server.search, scope, result, effective, limit=limit,
-                                             collections=collections, record_date=record_date, candidate_keys=keys)
-                        if result["intent"] == "chat":
-                            route = "chat"
+                        run_agent = partial(agent_search, self.server.search, scope, dict(result), effective,
+                                            limit=limit, collections=collections, record_date=record_date,
+                                            candidate_keys=keys)
+                        if wants_answer == "agentic-stream" and not scope.aggregate_only:
+                            overview_query = partial(self.agent_overview, run_agent)
+                        elif wants_answer != "agentic-stream":
+                            result = run_agent()
+                            if result["intent"] == "chat":
+                                route = "chat"
                 if adaptive:
                     result["retrieval"] = {"route": route}
                 if (kind := result.pop("missingData", None)) in SAMPLE_TYPES and self.server.demo_writes:
@@ -460,12 +541,12 @@ class Handler(BaseHTTPRequestHandler):
                     result["explanation"] = explanation
                 if result.get("subject") == "pending_it_tickets" and result["intent"] != "count":
                     result["answerPoints"] = ticket_answer_points(result["results"])
-                overview_query = None
-                if deferred and self.server.ollama_enabled and not scope.aggregate_only:
+                if deferred and wants_answer != "agentic-stream" and self.server.ollama_enabled and not scope.aggregate_only:
                     eligible = result["intent"] in {"hybrid", "filtered_search", "relationship", "summary", "help"}
                     requested = eligible and not result.get("answerPoints") and QUESTION.match(query)
-                    manual = (wants_answer == "deferred" and result["intent"] not in LOCAL_ANSWER_INTENTS
-                              and result["intent"] != "count")
+                    manual = ((wants_answer == "deferred" and result["intent"] not in LOCAL_ANSWER_INTENTS
+                               and result["intent"] != "count")
+                              or (wants_answer == "stream" and result["intent"] == "hybrid"))
                     if (requested or manual) and prepare_excerpts(result["results"]):
                         overview_query = effective
                 if wants_answer is True and result["intent"] != "collection_conflict":
@@ -511,8 +592,18 @@ class Handler(BaseHTTPRequestHandler):
             params["role"] = role
         receipt = {"requestId": request_id, "output": f"/api/output?{urlencode(params)}"}
         if overview_query is not None:
-            receipt["overview"] = f"{receipt['output']}&overview=1"
+            overview_mode = "stream" if wants_answer in {"stream", "agentic-stream"} else "1"
+            receipt["overview"] = f"{receipt['output']}&overview={overview_mode}"
         self.send_json(201, receipt)
+
+    @staticmethod
+    def agent_overview(run_agent):
+        result = run_agent()
+        fields = {"answer", "answerStatus", "sources", "evidence", "explanation", "agent"}
+        overview = {key: result[key] for key in fields if key in result}
+        if result.get("answerStatus") == "grounded":
+            overview["matchingRecords"] = result["results"]
+        return overview
 
     @staticmethod
     def generate_overview(result, query):
@@ -538,7 +629,8 @@ def main():
     try:
         settings = Settings.from_environment(port=args.port)
         role_config = load_roles(settings.roles_file or ROLES_FILE)
-    except ValueError as error:
+        identities = ApiIdentities(settings.identities_file, role_config.roles) if settings.identities_file else None
+    except (OSError, ValueError) as error:
         parser.error(str(error))
 
     settings.data_directory.mkdir(parents=True, exist_ok=True)
@@ -562,9 +654,17 @@ def main():
                                      database_client=database)
             initialize_demo_schema(search, initial_records)
             initialize_ifms_demo(database, search.load_records())
+            shadow = None
+            if os.environ.get("SEARCH_BGE_SHADOW", "false").lower() == "true":
+                logging.basicConfig(level=logging.WARNING)
+                logging.getLogger("rag.shadow").setLevel(logging.INFO)
+                shadow = ShadowSearch(search, settings.data_directory / "full-encoder-experiment-model",
+                                      settings.data_directory / "full-encoder-calibration.json")
             with SearchServer(settings.port, search, settings.ollama_enabled, bind_host=settings.bind_host,
-                              role_config=role_config) as server:
+                              role_config=role_config, shadow=shadow, identities=identities) as server:
                 server.ready.set()
+                if settings.ollama_enabled and os.environ.get("OLLAMA_WARM_UP", "false").lower() == "true":
+                    Thread(target=warm_ollama, daemon=True, name="ollama-warmup").start()
                 print(f"Workplace Global Search API listening on http://{settings.bind_host}:{server.server_port} (pgvector)", flush=True)
                 server.serve_forever()
     except KeyboardInterrupt:

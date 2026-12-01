@@ -1,6 +1,7 @@
 import json
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
@@ -14,6 +15,7 @@ from api import Handler, OUTPUT_TTL, SearchServer, summarize_results
 from rag.conversation import ConversationStore, Turn, resolve_followup
 from rag.demo import demo_records
 from rag.guardrails import ground_answer, insufficient_result, prepare_excerpts
+from rag.identity import ApiIdentities
 from rag.roles import ROLES_FILE, load_roles
 from rag.migrate import read_legacy_records
 from rag.schema_registry import COLLECTIONS, STATUS_FIELDS, WORKPLACE_COLLECTIONS
@@ -867,6 +869,96 @@ class WorkplaceSearchTest(unittest.TestCase):
                                ("gat", {"mode": "suggest"})):
             handler.post_input(query, payload)
             self.assertNotIn("overview", handler.send_json.call_args.args[1])
+
+    def test_overview_stream_preserves_results_and_rechecks_scope_before_emitting(self):
+        handler = self.handler()
+        handler.server.ollama_enabled = True
+        handler.session_id = Mock(return_value="demo-owner")
+        handler.send_response = Mock()
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+        handler.overview_event = Mock(return_value=True)
+        answer = json.dumps({"evidence": [{"id": "visitors:VIS-101", "quote": "Company: Tata Steel"}]})
+        with patch("api.generate_answer", return_value=answer) as generate:
+            handler.post_input("What company is Alex Morgan from?", {"answer": "stream", "role": "receptionist"})
+            status, receipt = handler.send_json.call_args.args
+            self.assertEqual(status, 201)
+            self.assertTrue(receipt["overview"].endswith("&overview=stream"))
+            handler.get_output(receipt["output"].split("?", 1)[1])
+            self.assertIn("VIS-101", [row["id"] for row in handler.send_json.call_args.args[1]["results"]])
+            generate.assert_not_called()
+            handler.get_output(receipt["overview"].split("?", 1)[1])
+            self.assertEqual([call.args[0] for call in handler.overview_event.call_args_list], ["pending", "overview"])
+            self.assertEqual(handler.overview_event.call_args.args[1]["answerStatus"], "grounded")
+            revision = self.search.scope_revision(DEMO_API_ROLES["receptionist"][1])
+            handler.overview_event.reset_mock()
+            with patch.object(self.search, "scope_revision", side_effect=[revision, "changed"]):
+                handler.get_output(receipt["overview"].split("?", 1)[1])
+            self.assertEqual([call.args[0] for call in handler.overview_event.call_args_list], ["pending", "unavailable"])
+
+    def test_shadow_receives_resolved_scope_without_replacing_api_results(self):
+        handler = self.handler()
+        handler.server.shadow = Mock()
+        handler.server.shadow.submit.return_value = {"results": [{"id": "SHADOW-ONLY"}]}
+        handler.post_input("Tata Steel", {"answer": False, "role": "receptionist"})
+        _, receipt = handler.send_json.call_args.args
+        handler.get_output(receipt["output"].split("?", 1)[1])
+        _, result = handler.send_json.call_args.args
+        self.assertIn("VIS-101", [row["id"] for row in result["results"]])
+        self.assertNotIn("SHADOW-ONLY", [row["id"] for row in result["results"]])
+        self.assertIs(handler.server.shadow.submit.call_args.args[1], DEMO_API_ROLES["receptionist"][1])
+
+    def test_agentic_stream_defers_generation_until_after_receipt(self):
+        handler = self.handler()
+        handler.server.ollama_enabled = True
+        handler.session_id = Mock(return_value="demo-owner")
+        handler.send_response = Mock()
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+        handler.overview_event = Mock(return_value=True)
+        with patch("api.agent_search", return_value={
+            "answerStatus": "unavailable", "agent": {"searchPasses": 1},
+        }) as agent:
+            handler.post_input("What company is Alex Morgan from?", {"answer": "agentic-stream", "role": "receptionist"})
+            status, receipt = handler.send_json.call_args.args
+            self.assertEqual(status, 201)
+            agent.assert_not_called()
+            handler.get_output(receipt["output"].split("?", 1)[1])
+            self.assertIn("VIS-101", [row["id"] for row in handler.send_json.call_args.args[1]["results"]])
+            handler.get_output(receipt["overview"].split("?", 1)[1])
+            agent.assert_called_once()
+            self.assertEqual(handler.overview_event.call_args.args[1]["answerStatus"], "unavailable")
+
+    def test_authenticated_receipts_enforce_identity_role_and_revocation(self):
+        handler = self.handler()
+        tokens = ["a" * 43, "b" * 43]
+        with TemporaryDirectory() as directory:
+            registry = Path(directory) / "identities.json"
+            identities = [{"subject": f"user-{index}", "role": "receptionist",
+                           "tokenSha256": sha256(token.encode()).hexdigest()} for index, token in enumerate(tokens)]
+            registry.write_text(json.dumps(identities), encoding="utf-8")
+            handler.server.identities = ApiIdentities(registry, handler.server.roles)
+            handler.headers = {}
+            self.assertFalse(handler.authenticate_api())
+            self.assertEqual(handler.send_json.call_args.args[0], 401)
+            handler.headers = {"Authorization": f"Bearer {tokens[0]}"}
+            self.assertTrue(handler.authenticate_api())
+            handler.post_input("Count visitors", {"role": "super-admin", "answer": False})
+            self.assertEqual(handler.send_json.call_args.args[0], 403)
+            handler.post_input("Count visitors", {"answer": False})
+            status, receipt = handler.send_json.call_args.args
+            self.assertEqual(status, 201)
+            output = receipt["output"].split("?", 1)[1]
+            handler.get_output(output)
+            self.assertEqual(handler.send_json.call_args.args[0], 200)
+            handler.headers = {"Authorization": f"Bearer {tokens[1]}"}
+            self.assertTrue(handler.authenticate_api())
+            handler.get_output(output)
+            self.assertEqual(handler.send_json.call_args.args[0], 404)
+            registry.write_text(json.dumps(identities[1:]), encoding="utf-8")
+            handler.headers = {"Authorization": f"Bearer {tokens[0]}"}
+            self.assertFalse(handler.authenticate_api())
+            self.assertEqual(handler.send_json.call_args.args[0], 401)
 
     def test_adaptive_retry_verifies_original_question_and_saves_scoped_results(self):
         handler = self.handler()

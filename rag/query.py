@@ -25,6 +25,7 @@ STATUS_PHRASES = {
     "checked out": "checked out", "approved": "approved", "available": "available",
     "unresolved": "unresolved", "resolved": "resolved", "open": "open", "closed": "closed",
     "cancelled": "cancelled", "rejected": "rejected", "low stock": "low stock", "in stock": "in stock", "in repair": "in repair",
+    "active": "active",
 }
 FLAGS = {
     "visitors": ("isOverstay", r"\b(?:overstay\w*|stayed longer|exceeded (?:their |the )?expected)\b"),
@@ -74,6 +75,7 @@ UNLOADING_VEHICLES = re.compile(
 )
 EXPIRED_GATE_PASS_EXITS = re.compile(
     r"^(?:how many|count(?: of)?|total) "
+    r"(?:(?:people|visitors|persons) (?:who )?)?"
     r"(?:(?:did not|didn t|didnt|haven t|havent|have not|not) (?:left|leave|checked out|check out|exited|exit)"
     r"(?: the(?: site)?)?|still (?:inside|on ?site)|no (?:recorded )?exit) "
     r"after (?:(?:the|their|a) )?(?:gate )?pass(?:es)? (?:expired|ended)"
@@ -127,6 +129,9 @@ def plan_query(query, today):
         return Plan("count", "visitors", filters, count_mode="visitor_movements")
     phrase = f" {text} "
     collection = next((key for alias, key in ALIASES if f" {alias} " in phrase), None)
+    package_collection = collection is None and bool(re.search(r"\bpackages? pending collection\b", text))
+    if package_collection:
+        collection = "couriers"
     if (collection or text in {"help", "guide"}) and re.search(r"^(how (?:do|can|should|to)\b|help\b|guide\b)", text):
         return Plan("help", collection)
     missing_permit_entry = (
@@ -149,7 +154,7 @@ def plan_query(query, today):
         return Plan("navigation", collection)
     if collection and any(text == alias and key == collection for alias, key in ALIASES):
         return Plan("collection_search", collection)
-    lounge_presence = collection in {None, "visitors"} and LOUNGE_PRESENCE.search(text)
+    lounge_presence = collection in {None, "visitors"} and not text.startswith("why ") and LOUNGE_PRESENCE.search(text)
     if lounge_presence:
         collection = "visitors"
 
@@ -205,6 +210,8 @@ def plan_query(query, today):
         if it_tickets:
             remainder = IT_TICKETS.sub(" ", remainder)
         recognized = [alias for alias, key in ALIASES if key == collection]
+        if package_collection:
+            recognized.extend(("package", "packages"))
         recognized += [phrase for phrase in STATUS_PHRASES if f" {phrase} " in f" {text} "]
         for phrase_text in sorted(recognized, key=len, reverse=True):
             remainder = re.sub(rf"\b{re.escape(phrase_text)}\b", " ", remainder)

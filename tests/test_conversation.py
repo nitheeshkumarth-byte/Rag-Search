@@ -90,3 +90,22 @@ class ConversationTest(unittest.TestCase):
 
         with patch.dict("os.environ", {}, clear=True), patch("rag.generate.urlopen", response):
             self.assertEqual(generate_answer("question from cook@example.com", {"record": "evidence"}), '{"evidence":[]}')
+
+    def test_ollama_diagnostics_distinguish_timeout_and_exclude_query_content(self):
+        with (patch("rag.generate.urlopen", side_effect=TimeoutError),
+              self.assertLogs("rag.generate", level="DEBUG") as recorded):
+            with self.assertRaisesRegex(ValueError, "timeout"):
+                generate_answer("an internal equipment question", {"record": "internal equipment evidence"})
+        self.assertIn("outcome=timeout", recorded.output[0])
+        self.assertIn("elapsed_ms=", recorded.output[0])
+        self.assertNotIn("internal equipment", recorded.output[0])
+
+    def test_ollama_circuit_stops_repeated_requests_during_cooldown(self):
+        with (patch("rag.generate.FAILURES", 0), patch("rag.generate.RETRY_AFTER", 0),
+              patch("rag.generate.urlopen", side_effect=TimeoutError) as request):
+            for _ in range(3):
+                with self.assertRaisesRegex(ValueError, "timeout"):
+                    generate_answer("equipment issue", {"record": "workplace evidence"})
+            with self.assertRaisesRegex(ValueError, "temporarily unavailable"):
+                generate_answer("equipment issue", {"record": "workplace evidence"})
+            self.assertEqual(request.call_count, 3)

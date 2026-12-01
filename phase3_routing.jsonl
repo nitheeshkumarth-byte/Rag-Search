@@ -1,0 +1,16 @@
+{"role":"technician","query":"ST-IT-902","expected":"lookup"}
+{"role":"receptionist","query":"Take me to the courier register","expected":"lookup"}
+{"role":"store-officer","query":"Find the material movement connected with GP-VIEW-901","expected":"lookup"}
+{"role":"super-admin","query":"Where can I open audit logs?","expected":"lookup"}
+{"role":"security-supervisor","query":"Give me the number of open incidents","expected":"structured"}
+{"role":"management","query":"Total registered visitors at the front desk","expected":"structured"}
+{"role":"contractor-supervisor","query":"How many active contractors are there?","expected":"structured"}
+{"role":"department-approver","query":"Summarize approved work permits","expected":"structured"}
+{"role":"technician","query":"scanner loses wifi during stock checks","expected":"hybrid"}
+{"role":"store-officer","query":"switchgear fuse consignment","expected":"hybrid"}
+{"role":"receptionist","query":"Willow Surveying bay inspection guest","expected":"hybrid"}
+{"role":"site-admin","query":"failing intercom speaker south entry","expected":"hybrid"}
+{"role":"maintenance","query":"Why did the intercom at the south gate become unreliable?","expected":"agentic"}
+{"role":"technician","query":"What caused the barcode readers to drop their connection?","expected":"agentic"}
+{"role":"ehs-officer","query":"Explain the relationship between the missing barricade and isolation at panel D2","expected":"agentic"}
+{"role":"super-admin","query":"Which visitor and permit records explain the annex inspection?","expected":"agentic"}
