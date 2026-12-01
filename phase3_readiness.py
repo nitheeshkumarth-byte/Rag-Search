@@ -214,6 +214,7 @@ def routing(search, cases):
         metrics[route] = {"precision": precision, "recall": recall, "support": support,
                           "f1": 2 * precision * recall / (precision + recall) if precision + recall else 0}
     return {"cases": len(details), "correct": sum(row["actual"] == row["expected"] for row in details),
+            "macroF1": mean(row["f1"] for row in metrics.values()) if metrics else 0,
             "perRoute": metrics, "queries": details,
             "confusion": [{"expected": expected, "actual": actual, "count": count}
                           for (expected, actual), count in sorted(confusion.items())]}

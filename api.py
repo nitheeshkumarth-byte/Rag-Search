@@ -35,6 +35,7 @@ from rag.schema_registry import COLLECTIONS
 from rag.search import MiniLM, WorkplaceSearch
 from rag.shadow import ShadowSearch
 from rag.site_sample import SAMPLE_ROLE_USERS
+from rag.timing import finish, start
 from rag.workplace_schema import initialize_demo_schema
 
 
@@ -192,7 +193,10 @@ class SearchServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     def send_json(self, status, payload):
-        self.send_content(status, json.dumps(payload).encode(), "application/json")
+        started = start()
+        body = json.dumps(payload).encode()
+        finish("serialization", started)
+        self.send_content(status, body, "application/json")
 
     def send_content(self, status, body, content_type):
         self.send_response(status)
@@ -203,8 +207,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
         if session := self.__dict__.pop("new_session", None):
             self.send_header("Set-Cookie", f"{self.cookie_name}={session}; Path=/api; HttpOnly; SameSite=Strict")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            self.close_connection = True
 
     def local_request(self):
         port = self.server.server_port
@@ -219,10 +226,13 @@ class Handler(BaseHTTPRequestHandler):
         if identities is None:
             return True
         try:
+            started = start()
             self.identity = identities.resolve(self.headers.get("Authorization", ""))
         except (OSError, ValueError):
             self.send_json(503, {"error": "API identity could not be verified."})
             return False
+        finally:
+            finish("authentication", started)
         if self.identity is None:
             self.send_json(401, {"error": "A valid API bearer credential is required."})
             return False
@@ -412,7 +422,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(f"event: {name}\ndata: {json.dumps(payload)}\n\n".encode())
             self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             return False
         return True
 

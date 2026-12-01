@@ -98,16 +98,18 @@ def ollama_json(prompt, payload, schema, *, timeout, max_tokens):
     model = local_model()
     timeout_limit, token_limit, keep_alive = request_limits()
 
-    request = Request(
-        OLLAMA_CHAT_URL,
-        headers={"Content-Type": "application/json"},
-        data=json.dumps({
-            "model": model, "stream": False, "format": schema, "keep_alive": keep_alive,
-            "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": json.dumps(payload)}],
-            "options": {"temperature": 0, "num_predict": min(max_tokens, token_limit)},
-        }).encode("utf-8"),
-        method="POST",
-    )
+    body = {
+        "model": model, "stream": False, "format": schema, "keep_alive": keep_alive,
+        "messages": [{"role": "system", "content": prompt}, {"role": "user", "content": json.dumps(payload)}],
+        "options": {"temperature": 0, "num_predict": min(max_tokens, token_limit)},
+    }
+    thinking = os.environ.get("OLLAMA_THINK", "").strip().lower()
+    if thinking:
+        if thinking not in {"true", "false"}:
+            raise ValueError("OLLAMA_THINK must be blank, true, or false.")
+        body["think"] = thinking == "true"
+    request = Request(OLLAMA_CHAT_URL, headers={"Content-Type": "application/json"},
+                      data=json.dumps(body).encode("utf-8"), method="POST")
     started = perf_counter()
     result = None
     outcome = "invalid_response"

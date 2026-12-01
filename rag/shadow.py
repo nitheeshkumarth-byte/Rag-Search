@@ -3,7 +3,7 @@
 import hashlib
 import json
 import logging
-from threading import BoundedSemaphore, Thread
+from threading import BoundedSemaphore, Lock, Thread
 from time import perf_counter
 
 from .search import WorkplaceSearch
@@ -43,11 +43,19 @@ class ShadowSearch:
         self.calls = 0
         self.slot = BoundedSemaphore(1)
         self.candidate = None
+        self.metrics_lock = Lock()
+        self.metrics = {"admitted": 0, "droppedBusy": 0, "maxInFlight": 0, "failures": 0, "queueCapacity": 0}
+
+    def status(self):
+        with self.metrics_lock:
+            return dict(self.metrics)
 
     def submit(self, query, scope, baseline_result, options):
         if baseline_result["intent"] not in {"hybrid", "insufficient_evidence"} or scope.aggregate_only:
             return
         if not self.slot.acquire(blocking=False):
+            with self.metrics_lock:
+                self.metrics["droppedBusy"] += 1
             return
         self.calls += 1
         if self.calls % self.sample_every:
@@ -58,8 +66,13 @@ class ShadowSearch:
         try:
             Thread(target=self.compare, args=(query, scope, baseline_ids, options),
                    daemon=True, name="search-shadow").start()
+            with self.metrics_lock:
+                self.metrics["admitted"] += 1
+                self.metrics["maxInFlight"] = 1
         except RuntimeError:
             self.slot.release()
+            with self.metrics_lock:
+                self.metrics["failures"] += 1
             LOGGER.warning("BGE shadow worker could not start.")
 
     def load(self):
@@ -102,6 +115,8 @@ class ShadowSearch:
                         (perf_counter() - started) * 1000, len(baseline_ids), len(candidate_ids),
                         len(baseline_ids & candidate_ids))
         except Exception as error:
+            with self.metrics_lock:
+                self.metrics["failures"] += 1
             LOGGER.warning("BGE shadow unavailable error_type=%s", type(error).__name__)
         finally:
             self.slot.release()

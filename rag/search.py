@@ -9,11 +9,14 @@ from hashlib import sha256
 from math import log1p
 from pathlib import Path
 import json
+import logging
 import re
 from threading import Lock, RLock
 from typing import Callable
+from weakref import WeakValueDictionary
 
 import chromadb
+from chromadb.errors import InternalError
 from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 from tokenizers import Tokenizer
 
@@ -22,6 +25,7 @@ from .query import ALIASES, PENDING_TICKET_STATUSES, Plan, normalize, plan_query
 from .schema_registry import (COLLECTIONS, DEMO_GUIDES, FILTER_ONLY_FIELDS, IDENTIFIERS, MODULE_ROUTES,
                               RELATIONSHIPS, STATUS_FIELDS, WORKPLACE_COLLECTIONS)
 from .site_sample import sample_users
+from .timing import finish, start
 
 
 INTERNAL_LINKS = {"workerId", "facilityPassId", "vehiclePassId", "linkedMovementId", "routeId", "assetId", "materialId"}
@@ -29,6 +33,9 @@ NESTED_LINKS = {"checkpointsList": "tagCode", "conflictsDetected": "conflictPerm
 RECORD_ID = re.compile(r"(?<!\w)[\w]+(?:[-/][\w]+)+(?!\w)")
 RECEPTION_SAMPLE_IDS = frozenset(row["id"] for row in sample_users() if row["roleId"] == "receptionist")
 PEOPLE_QUERY = re.compile(r"\b(?:meet|find|contact|speak (?:to|with)|talk (?:to|with)|who is|where is|look up)\b")
+LOGGER = logging.getLogger(__name__)
+CHROMA_LOCKS = WeakValueDictionary()
+CHROMA_LOCKS_GUARD = Lock()
 SEARCH_FILLER = frozenset(
     "a about all an and any are as at be can could did do does for from give had has have he her here him his how "
     "i in information is it me my of on or our please record records she show some something tell than that the "
@@ -309,6 +316,10 @@ class WorkplaceSearch:
             client = chromadb.PersistentClient(path=str(path))
         self.client = client
         self.database_client = database_client
+        if database_client is None:
+            lock_key = (str(path.resolve()), name)
+            with CHROMA_LOCKS_GUARD:
+                self.lock = CHROMA_LOCKS.setdefault(lock_key, self.lock)
         self.records = client.get_or_create_collection(name + "-records", embedding_function=None)
         self.vectors = client.get_or_create_collection(name + "-chunks", embedding_function=None,
                                                         configuration={"hnsw": {"space": "cosine"}})
@@ -468,7 +479,9 @@ class WorkplaceSearch:
                             matches |= lookup[b, bf, str(value).strip().casefold()]
         return sorted(matches - set(anchors))
 
-    def _rank(self, query, documents, vector_refs, size, *, prefix=False, for_evidence=False):
+    def _rank(self, query, documents, vector_refs, size, *, prefix=False, for_evidence=False, audit=None,
+              verify_moderate=None):
+        lexical_started = start()
         retrieval_query = query
         if not prefix and re.search(r"\bcools? (?:the )?building\b", query, re.IGNORECASE):
             retrieval_query = re.sub(r"\bcools? (?:the )?building\b", "air conditioning", query, flags=re.IGNORECASE)
@@ -484,6 +497,7 @@ class WorkplaceSearch:
         terms = list(dict.fromkeys(term for term in keyword_terms(retrieval_query)
                                    if prefix or term not in SEARCH_FILLER))[:40]
         if not terms or not documents:
+            finish("lexical", lexical_started)
             return {}
         corpus = {}
         for key, record in documents.items():
@@ -511,33 +525,73 @@ class WorkplaceSearch:
         minimum_hits = max(2, (len(terms) + 1) // 2) if for_evidence and len(terms) > 1 else len(terms)
         supported = (set(keyword_scores) if prefix else
                      {key for key in keyword_scores if len(matched_terms & corpus[key].keys()) >= minimum_hits})
+        finish("lexical", lexical_started)
         eligible = {} if prefix else {vector_id: key for key in documents
                                       for vector_id in vector_refs.get(key, {}).get("ids", ())}
         semantic = []
+        if audit is not None:
+            audit.update(terms=terms, keywordScores=dict(keyword_scores), lexicalSupported=sorted(supported),
+                         rawSemantic=[])
         if eligible:
-            results = self.vectors.query(ids=list(eligible), query_embeddings=self.embed([retrieval_query]),
-                                         n_results=min(len(eligible), size * 4), include=["distances"])
+            embedding_started = start()
+            vector = self.embed([retrieval_query])
+            finish("embedding", embedding_started)
+            vector_started = start()
+            try:
+                results = self.vectors.query(ids=list(eligible), query_embeddings=vector,
+                                             n_results=min(len(eligible), size * 4), include=["distances"])
+            except InternalError as error:
+                if self.database_client is None and "Error finding id" in str(error):
+                    present = None
+                    try:
+                        present = len(self.vectors.get(ids=list(eligible), include=[])["ids"])
+                    except InternalError:
+                        pass
+                    LOGGER.warning("Chroma vector lookup failed collection=%s candidates=%d present=%s types=%s error=%s",
+                                   self.vectors.name, len(eligible), present,
+                                   sorted({record.collection for record in documents.values()}), type(error).__name__)
+                raise
+            finally:
+                finish("vector", vector_started)
             best = {}
             for vector_id, distance in zip(results["ids"][0], results["distances"][0], strict=True):
                 if vector_id in eligible:
                     best.setdefault(eligible[vector_id], distance)
             ranked = list(best.items())
+            if audit is not None:
+                audit["rawSemantic"] = ranked
             # A weaker semantic hit needs full keyword support or a clear lead over the next record.
             separated = len(ranked) > 1 and ranked[1][1] - ranked[0][1] >= VECTOR_DISTANCE_GAP
+            moderate = []
             for index, (key, distance) in enumerate(ranked):
                 if distance > self.vector_distance_limit:
                     break
                 if distance <= self.strong_vector_distance or key in supported or (index == 0 and separated):
                     semantic.append(key)
+                elif verify_moderate is not None:
+                    coverage = len(matched_terms & corpus[key].keys()) / len(terms)
+                    moderate.append((documents[key], distance, coverage, distance - ranked[0][1]))
+            if moderate:
+                candidates = moderate[:8]
+                allowed_keys = {row.key for row, *_ in candidates}
+                rerank_started = start()
+                try:
+                    semantic.extend(allowed_keys.intersection(verify_moderate(retrieval_query, candidates)))
+                finally:
+                    finish("reranking", rerank_started)
+                semantic.sort(key=best.__getitem__)
         supported.update(semantic)
         keywords = sorted(supported & keyword_scores.keys(), key=lambda key: (-keyword_scores[key], key))
         scores = defaultdict(float)
         for ranking in (keywords, semantic):
             for rank, key in enumerate(ranking[:size], 1):
                 scores[key] += 1 / (60 + rank)
+        if audit is not None:
+            audit.update(semantic=semantic, keywords=keywords)
         return scores
 
     def scope_revision(self, scope):
+        started = start()
         with self.lock:
             snapshot = self._snapshot()
             collections = snapshot["collections"] if snapshot else {}
@@ -547,12 +601,26 @@ class WorkplaceSearch:
         if contacts:
             evidence.append(("reception-directory", contacts))
         policy = [self.workplace_id, sorted(scope.collections), scope.aggregate_only]
-        return sha256(json.dumps([policy, evidence], sort_keys=True).encode()).hexdigest()
+        revision = sha256(json.dumps([policy, evidence], sort_keys=True).encode()).hexdigest()
+        finish("receipt_scope_verification", started)
+        return revision
 
     def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None,
                for_evidence=False):
-        with self.lock, self._transaction():
-            return self._search(query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence)
+        lock_started = start()
+        with self.lock:
+            finish("search_lock_wait", lock_started)
+            return self._search_transaction(query, scope, limit, collections, mode, record_date, candidate_keys,
+                                            for_evidence)
+
+    def _search_transaction(self, query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence):
+        with self._transaction():
+            try:
+                return self._search(query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence)
+            except InternalError as error:
+                if self.database_client is not None or "Error finding id" not in str(error):
+                    raise
+                return self._search(query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence)
 
     def _reception_contacts(self, collections, scope):
         # The demo directory uses the reception module's site and row permissions.
@@ -639,7 +707,9 @@ class WorkplaceSearch:
             raise ValueError("Unknown collection filter")
         if blocked := guard_workplace_query(query):
             return blocked
+        routing_started = start()
         plan = plan_query(query, self.now().date()) if mode == "auto" else Plan("suggestions", None)
+        finish("routing", routing_started)
         available = self.projection.keys() & scope.collections
         collection_denied = mode == "auto" and (
             (plan.collection is not None and plan.collection not in available) or (bool(selected) and not selected & available)
@@ -676,7 +746,9 @@ class WorkplaceSearch:
                     result["message"] = (f"{name} is a receptionist in the demo. You can ask for {name} at the reception desk."
                                          if len(contacts) == 1 else f"I found {len(contacts)} demo reception contacts.")
                 return result
+        authorization_started = start()
         authorized = self._documents(stored, scope)
+        finish("authorization_and_projection", authorization_started)
         if candidate_keys is not None:
             keys = set(candidate_keys)
             authorized = {key: record for key, record in authorized.items() if key in keys}

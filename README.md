@@ -288,4 +288,27 @@ Authenticated mode serves the two search endpoints and disables demo pages and s
 
 Use `python phase3_readiness.py --latency-only --output data/phase3-encoder-latency.json` for fresh versus warmed encoder measurements on a prebuilt index. Use `python phase3_ollama.py --controlled --think-off --output data/phase3-ollama-controlled.json` for model-weight unload and warm-up comparisons from local synthetic evidence.
 
+### Phase 4 release evidence
+
+- `python phase4_validate.py --prepare-review` exports the starter cases with pending review status, provenance, and the configured synthetic authorization scope.
+- `python phase4_validate.py` writes the fail-closed release decision and exits with status 2 when promotion is blocked. Candidate dataset paths can be passed with `--retrieval` and `--routing`.
+- `python phase4_validate.py --diagnose` captures scoped scores and rejection reasons for the employee onboarding query. `--rollback` exercises shadow restart and receipt invalidation on a temporary authenticated service.
+- `python phase4_generation.py` runs the labeled synthetic generation pilot. `python phase4_load.py` measures mixed authenticated HTTP retrieval with shadow enabled and disabled.
+- `python phase4_validate.py --final-report` writes the evidence manifest and outstanding release blockers.
+
+### Phase 5 calibration and independent review
+
+- Run `python phase5_calibration.py` to compare development-only intermediate verification policies for moderate-confidence BGE candidates. It uses the frozen checkpoint, a locally cached cross-encoder, and temporary indexes. The earlier starter holdout is reported separately from development.
+- Run `python phase5_review.py --export-drafts` to export the starter review packets. Provide independently reviewed packets with `--retrieval` and `--routing`. A review entry needs an independent reviewer, the label author in provenance, an explicit status, and an ISO timestamp with a time zone. The tool flags repeated wording and near-duplicates and freezes only review-complete datasets.
+- Run `python phase5_chroma.py` to reproduce the legacy Chroma stale-ID race with concurrent synthetic reads and writes, then repeat with a shared lock. Serving pgvector follows its existing transaction path.
+- Run `python phase5_load.py` for two authenticated local retrieval trials per concurrency level with shadow on and off. The report includes shadow drop counts, latency, throughput, CPU, and sampled memory. It does not use Ollama or external identity services.
+
+### Phase 6 evaluation and reliability
+
+- Run `python phase6_review.py` to export pending retrieval, routing, and generation drafts. The manifest fingerprints prior development and regression files and marks identical-query authorization contrasts.
+- Run `python phase5_calibration.py --selective` for the frozen, unconditional, and selective reranking comparison on development and regression cases.
+- Run `python phase5_chroma.py` to compare uncoordinated and locked legacy reads, test whether identical lock keys coordinate separate processes, and check readers held on an immutable namespace.
+- Run `python phase5_load.py --stages` to capture request-stage timing distributions in the isolated HTTP load matrix. Worker dispatch timing begins when the server accepts a request.
+- See [the staging identity plan](PHASE6_STAGING.md) for the authorization, identity, and rollback checks needed before staging can be verified.
+
 Run retrieval evaluations with `.\.venv\Scripts\python.exe evals.py`. They use real MiniLM and pgvector with an isolated PostgreSQL database. Run the guardrail and search tests with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. The guardrail tests simulate provider output and require no API key.

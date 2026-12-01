@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import chromadb
+from chromadb.errors import InternalError
 
 from api import Handler, OUTPUT_TTL, SearchServer, summarize_results
 from rag.conversation import ConversationStore, Turn, resolve_followup
@@ -69,6 +70,49 @@ class WorkplaceSearchTest(unittest.TestCase):
 
     def ids(self, query, **kwargs):
         return [row["id"] for row in self.result(query, **kwargs)["results"]]
+
+    def test_chroma_lookup_failure_retries_once_with_the_same_scope(self):
+        sibling = self.make_search(demo_catalog=True)
+        self.assertIs(self.search.lock, sibling.lock)
+        attempted = []
+
+        def fail_once(**options):
+            attempted.append(set(options["ids"]))
+            if len(attempted) == 1:
+                raise InternalError("Error finding id")
+            return {"ids": [[]], "distances": [[]]}
+
+        with (patch.object(self.search.vectors, "query", side_effect=fail_once),
+              self.assertLogs("rag.search", level="WARNING") as diagnostics):
+            self.assertIn("VIS-101", self.ids("Tata Steel"))
+        self.assertEqual(len(attempted), 2)
+        self.assertEqual(attempted[0], attempted[1])
+        secret_ids = next(ref["ids"] for key, ref in self.search._snapshot()["vectorRefs"].items() if "VIS-104" in key)
+        self.assertTrue(attempted[0].isdisjoint(secret_ids))
+        self.assertIn("present=", diagnostics.output[0])
+
+        with (patch.object(self.search.vectors, "query", side_effect=InternalError("Error finding id")) as query,
+              self.assertLogs("rag.search", level="WARNING")):
+            with self.assertRaises(InternalError):
+                self.ids("Tata Steel")
+        self.assertEqual(query.call_count, 2)
+
+    def test_moderate_candidate_verification_cannot_add_an_out_of_scope_key(self):
+        snapshot = self.search._snapshot()
+        documents = self.search._documents(snapshot["collections"], DEMO_SCOPE)
+        records = snapshot["vectorRefs"]
+        keys = [next(row.key for row in documents.values() if row.id == record_id)
+                for record_id in ("VIS-101", "VIS-102")]
+        hidden = next(key for key in records if "VIS-104" in key)
+        query_result = {"ids": [[records[key]["ids"][0] for key in keys]], "distances": [[.45, .47]]}
+        self.search.strong_vector_distance = .42
+        self.search.vector_distance_limit = .52
+        verify = Mock(return_value=[keys[1], hidden])
+        with patch.object(self.search.vectors, "query", return_value=query_result):
+            scores = self.search._rank("random unrelated phrasing", documents, records, 20,
+                                       verify_moderate=verify)
+        self.assertEqual(set(scores), {keys[1]})
+        self.assertEqual([row.key for row, *_ in verify.call_args.args[1]], keys)
 
     def test_query_intents(self):
         self.assertEqual(self.ids("GP-1024"), ["GP-1024"])

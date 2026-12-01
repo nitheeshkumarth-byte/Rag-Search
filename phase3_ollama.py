@@ -21,10 +21,10 @@ EVIDENCE = {
 }
 
 
-def measure(model, excerpts, timeout, *, think_off=False):
+def measure(model, excerpts, timeout, *, think_off=False, query=QUERY, expected=None):
     body = {"model": model, "stream": True, "keep_alive": "5m", "format": evidence_schema(excerpts),
             "messages": [{"role": "system", "content": SYSTEM_PROMPT},
-                         {"role": "user", "content": json.dumps({"query": QUERY, "excerpts": excerpts})}],
+                         {"role": "user", "content": json.dumps({"query": query, "excerpts": excerpts})}],
             "options": {"temperature": 0, "num_predict": 160}}
     if think_off:
         body["think"] = False
@@ -35,6 +35,9 @@ def measure(model, excerpts, timeout, *, think_off=False):
     parts = []
     timing = {}
     outcome = "incomplete"
+    sources = []
+    verified = []
+    abstained = False
     try:
         with urlopen(request, timeout=timeout) as response:
             for line in response:
@@ -50,15 +53,25 @@ def measure(model, excerpts, timeout, *, think_off=False):
                     timing = {key: event[key] for key in ("load_duration", "prompt_eval_count", "prompt_eval_duration",
                                                          "eval_count", "eval_duration") if key in event}
                     if event.get("done_reason") == "stop":
-                        answer = ground_answer("".join(parts), excerpts)
+                        raw = "".join(parts)
+                        try:
+                            abstained = json.loads(raw) == {"evidence": []}
+                        except json.JSONDecodeError:
+                            pass
+                        answer = ground_answer(raw, excerpts)
+                        sources = answer["sources"]
+                        verified = [{key: item[key] for key in ("id", "quote")} for item in answer.get("evidence", ())]
                         outcome = ("grounded" if answer["answerStatus"] == "grounded"
-                                   and EXPECTED in answer["sources"] else "insufficient_evidence")
+                                   and (EXPECTED if expected is None else expected) in sources
+                                   else "insufficient_evidence")
                     break
     except (TimeoutError, URLError, OSError, ValueError) as error:
         outcome = "timeout" if isinstance(error, TimeoutError) or isinstance(
             getattr(error, "reason", None), TimeoutError) else "unavailable"
     return {"model": model, "evidenceCount": len(excerpts), "timeToFirstTokenMs": first,
             "thinkingDisabled": think_off,
+            "explicitAbstention": abstained,
+            "verifiedSources": sources, "verifiedEvidence": verified,
             "elapsedMs": (perf_counter() - started) * 1000, "outcome": outcome, "ollama": timing}
 
 
