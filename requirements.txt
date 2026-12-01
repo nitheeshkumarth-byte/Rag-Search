@@ -1,7 +1,11 @@
 # Runtime dependencies for Python 3.11+.
 # The wheel uses these same pins.
 
-# Persistent vector search and local ONNX embeddings.
+# PostgreSQL persistence and bundled local development server.
+psycopg[binary]==3.3.9
+embedded-postgres==18.6.3
+
+# Local ONNX embeddings and migration of existing Chroma indexes.
 chromadb==1.5.9
 onnxruntime==1.32.0
 tokenizers==0.23.3

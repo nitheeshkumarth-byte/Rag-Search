@@ -11,7 +11,7 @@ COMPANY = "Blue Cedar Services"
 WORK_ORDER = "WO-SITE-901"
 ASSET = "AST-SITE-901"
 ZONE = "Cedar service yard"
-INCIDENT_TARGET = 100
+INCIDENT_TARGET = 112
 PERSPECTIVE_DATE = "2026-11-24"
 SAMPLE_VISITOR_NAME = "Mila Kapoor"
 SAMPLE_ROLES = {
@@ -191,6 +191,84 @@ def perspective_records():
             dict(id="ST-VIEW-902", title="South gate intercom failure", faultDescription="The outdoor speaker has intermittent audio.",
                  category="Electrical", priority="medium", location="South gate", created=day, status="assigned",
                  technicianId="DEMO-TECHNICIAN-OTHER"),
+        ],
+    }
+
+
+def security_records(models):
+    day = "2026-12-01"
+    def at(time):
+        return f"{day}T{time}:00+05:30"
+
+    north = {"siteId": "main", "postId": "north-gate", "synthetic": True}
+    south = {**north, "postId": "south-gate"}
+    checkpoint = models["routes"]["sample"]["checkpointsList"][0]
+    return {
+        "visitors": [
+            dict(**north, id="VIS-SEC-901", name="Avery D'Souza", company="Juniper Controls", host="Nisha Varma",
+                 meeting="Badge reader commissioning", status="checked-in", visitDate=day,
+                 registrationPoint="reception", entryRecordedAt=at("07:40")),
+            dict(**south, id="VIS-SEC-902", name="Rowan Jacob", company="Meadowline Freight", host="Arjun Gill",
+                 meeting="Dispatch paperwork review", status="checked-out", visitDate=day,
+                 registrationPoint="reception", entryRecordedAt=at("08:10"), exitRecordedAt=at("09:05")),
+        ],
+        "gatePasses": [
+            dict(**north, id="GP-SEC-901", name="Juniper Controls tool delivery", type="Vehicle pass", status="approved",
+                 company="Juniper Controls", date=day, vehicleNo="DEMO NORTH 901", materialTransit=True,
+                 entryPurpose="unloading", entryRecordedAt=at("07:45"), exitRecordedAt=at("08:25"), validUntil=at("12:00")),
+            dict(**south, id="GP-SEC-902", name="Meadowline Freight dispatch pickup", type="Vehicle pass", status="completed",
+                 company="Meadowline Freight", date=day, vehicleNo="DEMO SOUTH 902", materialTransit=True,
+                 entryPurpose="loading", entryRecordedAt=at("08:10"), exitRecordedAt=at("09:05"), validUntil=at("12:00")),
+        ],
+        "routes": [
+            dict(**north, id="RT-SEC-901", name="North canopy inspection patrol", zone="North canopy", shift="Day",
+                 guard="Morgan Reed", status="completed", checkpointsList=[
+                     {**checkpoint, "id": "CP-SEC-901", "tagCode": "FP-SEC-901", "name": "North canopy reader",
+                      "zone": "North canopy", "scheduledStart": at("08:00"), "scheduledEnd": at("08:15"),
+                      "scannedAt": at("08:11"), "checkedOutAt": at("08:13")}]),
+            dict(**south, id="RT-SEC-902", name="South dispatch apron patrol", zone="South dispatch apron", shift="Day",
+                 guard="Asha Roy", status="completed", checkpointsList=[
+                     {**checkpoint, "id": "CP-SEC-902", "tagCode": "FP-SEC-902", "name": "South apron radio point",
+                      "zone": "South dispatch apron", "scheduledStart": at("09:00"), "scheduledEnd": at("09:20"),
+                      "scannedAt": at("09:07"), "checkedOutAt": at("09:12")}]),
+        ],
+        "facilityPoints": [
+            dict(**north, id="FP-SEC-901", name="North canopy reader", kind="access checkpoint", zone="North canopy"),
+            dict(**south, id="FP-SEC-902", name="South apron radio point", kind="communications checkpoint", zone="South dispatch apron"),
+        ],
+        "zoneTimings": [
+            dict(**north, id="ZT-SEC-901", name="North canopy", minutes=15),
+            dict(**south, id="ZT-SEC-902", name="South dispatch apron", minutes=20),
+        ],
+        "incidents": [
+            dict(**north, id="INC-SEC-901", type="Access control", severity="medium", status="open", time=at("08:11"),
+                 location="North canopy reader", description="The canopy badge reader stopped responding during patrol.",
+                 actionTaken="Used the staffed gate desk for checks and requested a technician."),
+            dict(**south, id="INC-SEC-902", type="Safety event", severity="low", status="resolved", time=at("09:07"),
+                 location="South dispatch apron", description="A damaged bollard marker was found at the apron checkpoint.",
+                 actionTaken="Replaced the marker and cleared the walkway."),
+        ],
+        "patrolAlerts": [
+            dict(**north, id="PA-SEC-901", routeId="RT-SEC-901", checkpointId="CP-SEC-901", checkpointName="North canopy reader",
+                 guard="Morgan Reed", type="Badge reader offline", severity="medium", status="open", timestamp=at("08:11")),
+            dict(**south, id="PA-SEC-902", routeId="RT-SEC-902", checkpointId="CP-SEC-902", checkpointName="South apron radio point",
+                 guard="Asha Roy", type="Checkpoint inspection follow-up", severity="low", status="resolved", timestamp=at("09:07")),
+        ],
+        "sosAlerts": [
+            dict(**north, id="SOS-SEC-901", reason="Visitor fainted near the gate canopy", location="North canopy",
+                 severity="high", status="resolved", guard="Morgan Reed", timestamp=at("09:30"), resolvedAt=at("09:43"),
+                 responders=["Demo first-aid team"], actionTaken="First aid attended and escorted the visitor to reception."),
+            dict(**south, id="SOS-SEC-902", reason="Worker requested first aid for a twisted ankle", location="South dispatch apron",
+                 severity="medium", status="resolved", guard="Asha Roy", timestamp=at("10:05"), resolvedAt=at("10:20"),
+                 responders=["Demo first-aid team"], actionTaken="First aid assessed the worker at the dispatch desk."),
+        ],
+        "shiftHandovers": [
+            dict(**north, id="SH-SEC-901", shift="Day", timestamp=at("14:00"), dutyEndsAt=at("22:00"),
+                 incomingGuard="Morgan Reed", outgoingGuard="Manoj Pillai", onDutyGuards=["EMP-SITE-901"],
+                 supervisor="Ravi Menon", supervisorStatus="reviewed", perimeterObservations="Badge reader repair is pending."),
+            dict(**south, id="SH-SEC-902", shift="Day", timestamp=at("14:00"), dutyEndsAt=at("22:00"),
+                 incomingGuard="Asha Roy", outgoingGuard="Manoj Pillai", onDutyGuards=["EMP-DEMO-SECURITY-GUARD-02"],
+                 supervisor="Ravi Menon", supervisorStatus="reviewed", perimeterObservations="Apron inspection is complete."),
         ],
     }
 

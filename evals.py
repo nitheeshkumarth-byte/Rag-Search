@@ -1,17 +1,19 @@
-"""Evaluate real MiniLM and Chroma retrieval against synthetic Workplace data."""
+"""Evaluate real MiniLM and pgvector retrieval against synthetic Workplace data."""
 
 import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
-import chromadb
-
+from rag.collection_samples import collection_samples
 from rag.demo import demo_records
 from rag.guardrails import NO_EVIDENCE
+from rag.ifms_demo import initialize_ifms_demo
 from rag.roles import load_roles
+from rag.postgres import open_store
 from rag.conversation import Turn, resolve_followup
 from rag.search import MiniLM, WorkplaceSearch
-from rag.site_sample import PERSPECTIVE_DATE
+from rag.site_sample import PERSPECTIVE_DATE, security_records
 from rag.workplace_schema import initialize_site_sample, load_workplace_schema
 
 
@@ -70,10 +72,12 @@ def main():
     parser.add_argument("--models", type=Path, default=Path(__file__).with_name("data") / "models")
     args = parser.parse_args()
     passed = 0
-    with TemporaryDirectory() as directory:
+    with TemporaryDirectory() as directory, open_store(
+        SimpleNamespace(database_url=None, data_directory=Path(directory))
+    ) as database:
         root = Path(directory)
-        search = WorkplaceSearch(root / "eval.chroma", workplace_field="workplaceId", workplace_id="demo",
-                                 embedder=MiniLM(args.models), demo_catalog=True, vector_client=chromadb.EphemeralClient())
+        search = WorkplaceSearch(root / "postgres", workplace_field="workplaceId", workplace_id="demo",
+                                 embedder=MiniLM(args.models), demo_catalog=True, database_client=database)
         search.initialize(demo_records)
         for name, query, expected, total in CASES:
             result = search.search(query, DEMO_SCOPE)
@@ -91,7 +95,8 @@ def main():
         success = followup["total"] == 1 and followup["results"] == prior["results"]
         print(f"{'PASS' if success else 'FAIL'} follow-up count | total={followup['total']}")
         passed += success
-        initialize_site_sample(search, load_workplace_schema())
+        schema = load_workplace_schema()
+        initialize_site_sample(search, schema)
         for role, query, expected in SEMANTIC_CASES:
             result = search.search(query, DEMO_CONFIG.roles[role][1], limit=1)
             ids = [row["id"] for row in result["results"]]
@@ -125,7 +130,51 @@ def main():
         success = strict["intent"] == "insufficient_evidence" and retry_ids[:1] == ["VIS-VIEW-902"]
         print(f"{'PASS' if success else 'FAIL'} agent evidence candidates | ids={retry_ids}")
         passed += success
-    total = len(CASES) + len(SEMANTIC_CASES) + len(INSUFFICIENT_CASES) + len(PERSPECTIVE_CASES) + 3
+        supervisor = DEMO_CONFIG.roles["security-supervisor"][1]
+        guard = DEMO_CONFIG.roles["security-guard"][1]
+        examples = security_records(schema["models"])
+        for collection, rows in examples.items():
+            north, south = (row["id"] for row in rows)
+            visible = all([row["id"] for row in search.search(record_id, supervisor, collections=[collection])["results"]]
+                          == [record_id] for record_id in (north, south))
+            north_allowed = [row["id"] for row in search.search(north, guard)["results"]] == (
+                [north] if collection in guard.collections else []
+            )
+            success = visible and north_allowed and not search.search(south, guard)["results"]
+            print(f"{'PASS' if success else 'FAIL'} security samples | collection={collection} | ids={north},{south}")
+            passed += success
+        linked = search.search("Patrol checkpoints linked to RT-SEC-901", supervisor)
+        success = [row["id"] for row in linked["results"]] == ["FP-SEC-901"]
+        print(f"{'PASS' if success else 'FAIL'} security patrol checkpoint link")
+        passed += success
+        baseline = search.load_records()
+        batches = collection_samples()
+        sized = len(batches) == 16 and all(
+            len(rows) == 10 and {row["id"] for row in rows} <= {row["id"] for row in baseline[collection]}
+            for collection, rows in batches.items()
+        )
+        initialize_site_sample(search, schema)
+        success = sized and search.load_records() == baseline
+        print(f"{'PASS' if success else 'FAIL'} 160 batch examples and idempotent seeding")
+        passed += success
+        scope = DEMO_CONFIG.roles["store-officer"][1]
+        linked = search.search("Materials linked to GP-BATCH-001", scope)
+        success = [row["id"] for row in linked["results"]] == ["MAT-BATCH-001"]
+        print(f"{'PASS' if success else 'FAIL'} batch material-to-gate-pass relationship")
+        passed += success
+        initialize_ifms_demo(database, search.load_records())
+        with database.transaction() as conn:
+            tables = conn.execute("SELECT count(*) FROM pg_tables WHERE schemaname = 'ifms_demo'").fetchone()[0]
+            linked = conn.execute("""
+                SELECT count(*) FROM ifms_demo.inventory_items AS item
+                JOIN ifms_demo.inventory_movements AS move USING (inventory_item_id)
+                JOIN ifms_demo.material_items AS material ON material.item_id = move.material_item_id
+                WHERE item.sku = 'SKU-BATCH-001'
+            """).fetchone()[0]
+        success = tables == 39 and linked == 1
+        print(f"{'PASS' if success else 'FAIL'} normalized IFMS database | tables={tables} | stock-to-material links={linked}")
+        passed += success
+    total = len(CASES) + len(SEMANTIC_CASES) + len(INSUFFICIENT_CASES) + len(PERSPECTIVE_CASES) + len(examples) + 7
     print(f"{passed}/{total} retrieval evaluations passed")
     return 0 if passed == total else 1
 

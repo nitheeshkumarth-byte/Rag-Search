@@ -1,6 +1,7 @@
-"""Chroma-backed Workplace ingestion and permission-scoped hybrid retrieval."""
+"""Workplace ingestion and permission-scoped hybrid retrieval."""
 
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from difflib import get_close_matches
@@ -23,7 +24,7 @@ from .schema_registry import (COLLECTIONS, DEMO_GUIDES, FILTER_ONLY_FIELDS, IDEN
 from .site_sample import sample_users
 
 
-INTERNAL_LINKS = {"workerId", "facilityPassId", "vehiclePassId", "linkedMovementId", "routeId"}
+INTERNAL_LINKS = {"workerId", "facilityPassId", "vehiclePassId", "linkedMovementId", "routeId", "assetId", "materialId"}
 NESTED_LINKS = {"checkpointsList": "tagCode", "conflictsDetected": "conflictPermitId"}
 RECORD_ID = re.compile(r"(?<!\w)[\w]+(?:[-/][\w]+)+(?!\w)")
 RECEPTION_SAMPLE_IDS = frozenset(row["id"] for row in sample_users() if row["roleId"] == "receptionist")
@@ -129,6 +130,11 @@ def serialize(collection, row, projection, now):
     title = next((str(safe_fields[name]).strip() for name in ("title", "name", "passType", "type")
                   if safe_fields.get(name)), f"{spec.label} {record_id}")
     attrs = {"date": day, "status": normalize(status)}
+    if collection == "employeeLeaves" and {"employeeId", "end"} <= projection and attrs["status"] in {"approved", "completed", "taken"}:
+        employee_id = row.get("employeeId")
+        end = calendar_date(row.get("end"), now)
+        if isinstance(employee_id, str) and employee_id.strip() and day and end and day <= end.isoformat() and end < now.date():
+            attrs["completedLeaveEmployee"] = employee_id.strip()
     if collection == "serviceTickets":
         attrs["ticketPending"] = str(int(attrs["status"] in PENDING_TICKET_STATUSES))
         if "category" in safe_fields:
@@ -245,7 +251,8 @@ class MiniLM:
 
 class WorkplaceSearch:
     def __init__(self, path: Path, *, workplace_field, workplace_id, embedder,
-                 projection=None, now=lambda: datetime.now().astimezone(), demo_catalog=False, vector_client=None):
+                 projection=None, now=lambda: datetime.now().astimezone(), demo_catalog=False, vector_client=None,
+                 database_client=None):
         if not workplace_field or not workplace_id:
             raise ValueError("An explicit workplace scope is required")
         self.path = path
@@ -271,6 +278,11 @@ class WorkplaceSearch:
         index_fields = {key: sorted(fields) for key, fields in self.projection.items()}
         if projection is None and demo_catalog:
             # Reuse the existing demo snapshot when introducing optional fields.
+            for collection in ("assets", "employees", "inventory"):
+                del index_fields[collection]
+            index_fields["serviceTickets"].remove("assetId")
+            index_fields["employeeLeaves"].remove("employeeId")
+            index_fields["employeeLeaves"].remove("end")
             index_fields["serviceTickets"].remove("lifecycleHistory")
             index_fields["visitors"].remove("loungeStatus")
             index_fields["visitors"].remove("loungeUpdatedAt")
@@ -280,8 +292,13 @@ class WorkplaceSearch:
             index_fields["shiftHandovers"].remove("dutyEndsAt")
         identity = json.dumps([namespace, workplace_field, workplace_id, index_fields], sort_keys=True)
         name = "workplace-" + sha256(identity.encode()).hexdigest()[:32]
-        client = vector_client if vector_client is not None else chromadb.PersistentClient(path=str(path))
+        if database_client is not None and vector_client is not None:
+            raise ValueError("Choose one search store")
+        client = database_client if database_client is not None else vector_client
+        if client is None:
+            client = chromadb.PersistentClient(path=str(path))
         self.client = client
+        self.database_client = database_client
         self.records = client.get_or_create_collection(name + "-records", embedding_function=None)
         self.vectors = client.get_or_create_collection(name + "-chunks", embedding_function=None,
                                                         configuration={"hnsw": {"space": "cosine"}})
@@ -289,6 +306,9 @@ class WorkplaceSearch:
     def _snapshot(self):
         documents = self.records.get(ids=["current"], include=["documents"])["documents"]
         return json.loads(documents[0]) if documents else None
+
+    def _transaction(self, *, write=False):
+        return self.database_client.transaction(write=write) if self.database_client is not None else nullcontext()
 
     def _documents(self, collections, scope=None):
         documents = {}
@@ -319,18 +339,27 @@ class WorkplaceSearch:
 
     def initialize(self, load_initial_records):
         """Seed once and reconcile vectors before accepting search requests."""
-        with self.lock:
+        with self.lock, self._transaction(write=True):
             previous = self._snapshot()
             collections = previous["collections"] if previous is not None else load_initial_records()
             return self._publish(collections, previous)
 
     def replace_records(self, collections):
         """Publish a complete replacement snapshot from a trusted adapter."""
-        with self.lock:
+        with self.lock, self._transaction(write=True):
             return self._publish(collections, self._snapshot())
 
+    def add_record_if_missing(self, collection, record):
+        with self.lock, self._transaction(write=True):
+            snapshot = self._snapshot()
+            collections = dict(snapshot["collections"]) if snapshot else {}
+            rows = collections.get(collection, [])
+            if not any(row.get("id") == record["id"] for row in rows):
+                collections[collection] = [*rows, record]
+                self._publish(collections, snapshot)
+
     def refresh(self, *, force=False):
-        with self.lock:
+        with self.lock, self._transaction(write=True):
             previous = self._snapshot()
             if previous is None:
                 return 0
@@ -501,7 +530,7 @@ class WorkplaceSearch:
 
     def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None,
                for_evidence=False):
-        with self.lock:
+        with self.lock, self._transaction():
             return self._search(query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence)
 
     def _reception_contacts(self, collections, scope):
@@ -549,6 +578,36 @@ class WorkplaceSearch:
         return {"query": query, "intent": "access_limited", "total": len(matches), "results": matches[:limit],
                 "message": message}
 
+    @staticmethod
+    def _leave_history(response, records, threshold, limit, record_date, aggregate_only):
+        employees = {str(row.id): row for row in records.values() if row.collection == "employees"}
+        completed = defaultdict(list)
+        for row in records.values():
+            employee_id = row.attrs.get("completedLeaveEmployee")
+            if employee_id in employees and (record_date is None or row.attrs["date"] == record_date):
+                completed[employee_id].append(row)
+
+        explanation = "I counted approved or completed leave requests whose end date has passed, grouped by employee."
+        if not completed:
+            return {**insufficient_result(response["query"]),
+                    "explanation": "This search needs completed leave records linked to employees you can view."}
+        matching = [key for key, leaves in completed.items() if len(leaves) > threshold]
+        matching.sort(key=lambda key: (-len(completed[key]), employees[key].title.casefold(), key))
+        rows = []
+        if not aggregate_only:
+            for key in matching[:limit]:
+                leave_count = len(completed[key])
+                evidence = sorted(completed[key], key=lambda row: (row.attrs["date"], row.key), reverse=True)[:5]
+                row = employees[key].result()
+                row["leaveRequestCount"] = leave_count
+                row["leaveRequestIds"] = [leave.id for leave in evidence]
+                row["description"] = f"Completed leave requests: {leave_count}\n{row['description']}"
+                rows.append(row)
+        total = len(matching)
+        noun = "employee has" if total == 1 else "employees have"
+        return {**response, "total": total, "results": rows, "explanation": explanation,
+                "message": f"{total} {noun} more than {threshold} completed leave requests in your search scope."}
+
     def _search(self, query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence):
         if not isinstance(scope, Scope):
             raise PermissionError("Search requires a server-resolved scope")
@@ -563,12 +622,14 @@ class WorkplaceSearch:
         available = self.projection.keys() & scope.collections
         collection_denied = mode == "auto" and (
             (plan.collection is not None and plan.collection not in available) or (bool(selected) and not selected & available)
+            or (plan.leave_threshold is not None and "employees" not in available)
         )
         if not collection_denied and scope.aggregate_only and (mode != "auto" or plan.intent not in {"count", "summary"}):
             return {"query": query, "intent": "aggregate_only", "total": None, "results": [],
                     "message": "Management can run counts and summaries. Try “Count service tickets by status”."}
-        structured = mode == "auto" and plan.intent in {"count", "filtered_search", "summary", "lounge_presence"}
-        if not collection_denied and structured and selected and plan.collection and plan.collection not in selected:
+        structured = mode == "auto" and plan.intent in {"count", "filtered_search", "summary", "lounge_presence", "collection_search", "leave_threshold"}
+        related_selection = plan.leave_threshold is not None and selected and "employees" in selected
+        if not collection_denied and structured and selected and plan.collection and plan.collection not in selected and not related_selection:
             label = COLLECTIONS[plan.collection].label
             return {"query": query, "intent": "collection_conflict", "total": None, "results": [],
                     "message": f"Your query asks for {label.lower()}, and the Collection filter excludes them. "
@@ -604,6 +665,9 @@ class WorkplaceSearch:
         documents = {key: r for key, r in authorized.items() if (selected is None or r.collection in selected)
                      and (record_date is None or r.attrs["date"] == record_date)}
         response = {"query": query, "intent": plan.intent, "total": None, "results": []}
+        if plan.leave_threshold is not None:
+            return self._leave_history(response, authorized, plan.leave_threshold, limit, record_date, scope.aggregate_only)
+
         def missing_data(explanation):
             result = {**insufficient_result(query), "explanation": explanation}
             if not plan.filters and not record_date and candidate_keys is None:

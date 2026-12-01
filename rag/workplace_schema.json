@@ -1,6 +1,16 @@
 {
   "source": "Workplace Project Schema (27 November 2026)",
   "models": {
+    "employees": {
+      "sourceSection": "ifms-demo",
+      "fields": {"id": "string", "employeeId": "string", "name": "string", "department": "string", "jobTitle": "string", "status": "string"},
+      "sample": {"id": "EMP-DEMO-EMPLOYEE-01", "employeeId": "EMP-DEMO-EMPLOYEE-01", "name": "Nisha Varma", "department": "Operations", "jobTitle": "Employee / Host", "status": "active"}
+    },
+    "inventory": {
+      "sourceSection": "ifms-demo",
+      "fields": {"id": "string", "name": "string", "sku": "string", "category": "string", "location": "string", "quantityOnHand": "number", "reorderLevel": "number", "unit": "string", "materialId": "string", "status": "string"},
+      "sample": {"id": "INV-BATCH-001", "name": "Replacement door intercom kit", "sku": "SKU-BATCH-001", "category": "Maintenance spares", "location": "Stores bin B-01", "quantityOnHand": 1, "reorderLevel": 5, "unit": "kit", "materialId": "MAT-BATCH-001", "status": "low stock"}
+    },
     "visitors": {
       "sourceSection": "shared",
       "fields": {
@@ -2692,6 +2702,11 @@
   },
   "relationships": [
     {
+      "from": "inventory[].materialId",
+      "to": "materials[].id",
+      "meaning": "A stock record links to its synthetic inbound material movement."
+    },
+    {
       "from": "credentials[token].kind + id",
       "to": "collections[kind][].id",
       "meaning": "Many issued tokens can refer to one visitor, worker or gate pass. Each scan resolves current eligibility."
@@ -2729,7 +2744,7 @@
     {
       "from": "serviceTickets[].assetId; preventiveMaintenance[].assetId",
       "to": "assets[].id",
-      "meaning": "One asset may have many tickets or maintenance plans. A general ticket may use AST-GEN. Asset edits are session-local while ticket edits are shared."
+      "meaning": "One asset may have many tickets or maintenance plans. The search demo indexes assets and links authorized tickets to them."
     },
     {
       "from": "rooms[].linkedVisitors",

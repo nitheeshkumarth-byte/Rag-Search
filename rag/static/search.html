@@ -11,7 +11,7 @@
   <main class="simple-search">
     <form id="search-form" role="search" aria-label="Workplace search">
       <div class="search-field">
-        <input type="search" id="query" aria-label="Search query" placeholder="Search the workplace" maxlength="300" autocomplete="off" aria-controls="suggestions" required>
+        <input type="search" id="query" aria-label="Search the workplace" placeholder="Search across workplace records" maxlength="300" autocomplete="off" aria-controls="suggestions" required>
         <ul id="suggestions" aria-label="Search suggestions" hidden></ul>
       </div>
       <button class="primary" type="submit">Search</button>
@@ -28,6 +28,7 @@
         <p id="answer-text" aria-live="polite"></p>
         <ul id="answer-points" hidden></ul>
         <p id="answer-explanation" hidden><strong>Why this result</strong><span id="explanation-text"></span></p>
+        <p id="matched-collections" hidden></p>
         <div id="sample-creation" hidden><p id="sample-description"></p><button id="create-sample" type="button" hidden>Create sample data</button></div>
       </section>
       <section id="pinned-panel" class="answer-records" aria-labelledby="pinned-title" hidden>

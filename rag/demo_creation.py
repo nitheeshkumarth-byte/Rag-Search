@@ -39,10 +39,5 @@ def create_sample(search, scope, kind, request_id):
     if (not search.demo_catalog or scope.aggregate_only or collection not in scope.collections
             or collection not in search.projection or not scope.permits_record(collection, row)):
         raise PermissionError("This role cannot create the sample record.")
-    with search.lock:
-        collections = search.load_records()
-        rows = collections.setdefault(collection, [])
-        if not any(record.get("id") == row["id"] for record in rows):
-            rows.append(row)
-            search.replace_records(collections)
+    search.add_record_if_missing(collection, row)
     return row["id"]

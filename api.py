@@ -16,13 +16,16 @@ from uuid import uuid4
 
 from rag.adaptive import choose_route
 from rag.agent import agent_search, safe_search_text
+from rag.chat import chat_result, small_talk
 from rag.config import Settings
 from rag.conversation import ConversationBusy, ConversationStore, ConversationUnavailable, Turn, resolve_followup
 from rag.demo import demo_records
 from rag.demo_creation import DEMO_WRITERS, SAMPLE_TYPES, create_sample
 from rag.generate import generate_answer
 from rag.guardrails import INSTRUCTION, NO_EVIDENCE, guard_workplace_query, ground_answer, prepare_excerpts, redact
+from rag.ifms_demo import initialize_ifms_demo
 from rag.migrate import read_legacy_records
+from rag.postgres import open_store
 from rag.roles import ROLES_FILE, load_roles
 from rag.schema_registry import COLLECTIONS
 from rag.search import MiniLM, WorkplaceSearch
@@ -33,7 +36,7 @@ from rag.workplace_schema import initialize_demo_schema
 OUTPUT_TTL = 300
 OUTPUT_LIMIT = 128
 QUESTION = re.compile(r"^(?:who|what|when|where|why|which|how|explain|recommend|suggest)\b", re.IGNORECASE)
-LOCAL_ANSWER_INTENTS = frozenset({"access_limited", "directory", "conduct_warning", "insufficient_evidence", "lounge_presence"})
+LOCAL_ANSWER_INTENTS = frozenset({"access_limited", "directory", "conduct_warning", "insufficient_evidence", "lounge_presence", "leave_threshold"})
 STATIC = Path(__file__).with_name("rag") / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/search": ("search.html", "text/html"),
           "/search.css": ("search.css", "text/css"),
@@ -106,8 +109,8 @@ def explain_results(result):
         explanation = "I looked for records your role can view that matched your wording or described the same issue."
     elif intent == "insufficient_evidence":
         explanation = "The records your role can view did not match your question closely enough to support an answer."
-    elif intent in {"count", "summary", "filtered_search"}:
-        action = {"count": "counted", "summary": "summarized", "filtered_search": "selected"}[intent]
+    elif intent in {"count", "summary", "filtered_search", "collection_search"}:
+        action = {"count": "counted", "summary": "summarized", "filtered_search": "selected", "collection_search": "selected"}[intent]
         explanation = f"I {action} records your role can view using the filters in your question and search settings."
     elif intent == "identifier":
         explanation = "I matched the identifier you entered against records your role can view."
@@ -217,8 +220,11 @@ class Handler(BaseHTTPRequestHandler):
                     f'{" selected" if key == self.server.default_role else ""}>{escape(label)}</option>'
                     for key, (label, scope) in self.server.visible_roles.items()
                 )
-                if target.path == "/search" and self.server.default_role not in self.server.visible_roles:
-                    roles = '<option value="">Default access</option>' + roles
+                if self.server.default_role not in self.server.visible_roles:
+                    default_scope = self.server.roles[self.server.default_role][1]
+                    collections = escape(" ".join(sorted(default_scope.collections)))
+                    roles = (f'<option value="" data-collections="{collections}" '
+                             f'data-aggregate-only="{str(default_scope.aggregate_only).lower()}" selected>Default access</option>') + roles
                 body = body.replace(b"<!-- roles -->", roles.encode())
             if target.path == "/":
                 visible = set().union(*(scope.collections for _, scope in self.server.visible_roles.values()))
@@ -391,11 +397,14 @@ class Handler(BaseHTTPRequestHandler):
                 blocked = guard_workplace_query(query)
                 if blocked is None and effective != query:
                     blocked = guard_workplace_query(effective)
+                greeting = small_talk(query) if (adaptive or agentic) and not blocked else None
                 binding = (owner, role, None if blocked else self.server.search.scope_revision(scope)) if bind_output else None
                 adaptive_revision = (self.server.search.scope_revision(scope)
-                                     if adaptive and binding is None and not blocked and self.server.ollama_enabled else None)
+                                     if adaptive and binding is None and not blocked and not greeting and self.server.ollama_enabled else None)
                 if blocked:
                     result = blocked
+                elif greeting:
+                    result = chat_result(query, greeting)
                 elif keys == ():
                     result = {"query": query, "intent": "context_required", "results": [], "total": None,
                               "message": "Name the records or run a fresh search before asking about previous results."}
@@ -403,7 +412,7 @@ class Handler(BaseHTTPRequestHandler):
                     result = self.server.search.search(effective, scope, limit=limit, collections=collections, mode=mode,
                                                        record_date=record_date, candidate_keys=keys)
                 route = choose_route(query, result) if adaptive else None
-                if (agentic or route == "agentic") and blocked is None:
+                if (agentic or route == "agentic") and blocked is None and not greeting:
                     if not safe_search_text(query) or not safe_search_text(effective):
                         route = "guarded"
                     elif not self.server.ollama_enabled:
@@ -417,6 +426,8 @@ class Handler(BaseHTTPRequestHandler):
                             bind_output = True
                         result = agent_search(self.server.search, scope, result, effective, limit=limit,
                                              collections=collections, record_date=record_date, candidate_keys=keys)
+                        if result["intent"] == "chat":
+                            route = "chat"
                 if adaptive:
                     result["retrieval"] = {"route": route}
                 if (kind := result.pop("missingData", None)) in SAMPLE_TYPES and self.server.demo_writes:
@@ -430,6 +441,15 @@ class Handler(BaseHTTPRequestHandler):
                         binding = (owner, role, None)
                         bind_output = True
                 result["role"] = {"id": role, "label": label}
+                matched_collections = {}
+                for row in result["results"]:
+                    key = row["collection"]
+                    row["collectionLabel"] = COLLECTIONS[key].label if key in COLLECTIONS else "Directory"
+                    if row.get("type") == "record":
+                        group = matched_collections.setdefault(key, {"label": row["collectionLabel"], "shown": 0})
+                        group["shown"] += 1
+                if matched_collections:
+                    result["matchedCollections"] = list(matched_collections.values())
                 if use_history:
                     result["conversation_id"] = conversation_id
                     result["query"] = redact(query) if blocked else query
@@ -467,7 +487,7 @@ class Handler(BaseHTTPRequestHandler):
                         except ValueError as error:
                             result.update(answerStatus="unavailable", answerError=str(error), sources=[])
                 if use_history and result["intent"] not in {
-                    "context_required", "collection_conflict", "conduct_warning", "insufficient_evidence"
+                    "context_required", "collection_conflict", "conduct_warning", "insufficient_evidence", "chat"
                 }:
                     if result["intent"] != "access_limited" or result["results"]:
                         subject = "Service tickets" if result["intent"] == "access_limited" else effective
@@ -523,21 +543,34 @@ def main():
 
     settings.data_directory.mkdir(parents=True, exist_ok=True)
     embedder = MiniLM(settings.data_directory / "models")
-    legacy_path = settings.data_directory / "demo.sqlite3"
-    search = WorkplaceSearch(settings.data_directory / "workplace.chroma", workplace_field="workplaceId",
-                             workplace_id="demo", embedder=embedder, demo_catalog=True)
+
+    def initial_records():
+        legacy_chroma = settings.data_directory / "workplace.chroma"
+        if (legacy_chroma / "chroma.sqlite3").is_file():
+            legacy = WorkplaceSearch(legacy_chroma, workplace_field="workplaceId", workplace_id="demo",
+                                     embedder=embedder, demo_catalog=True)
+            records = legacy.load_records()
+            if records:
+                return records
+        legacy_sqlite = settings.data_directory / "demo.sqlite3"
+        return read_legacy_records(legacy_sqlite) if legacy_sqlite.exists() else demo_records()
+
     try:
-        initialize_demo_schema(search, lambda: read_legacy_records(legacy_path) if legacy_path.exists() else demo_records())
+        with open_store(settings) as database:
+            search = WorkplaceSearch(settings.data_directory / "postgres", workplace_field="workplaceId",
+                                     workplace_id="demo", embedder=embedder, demo_catalog=True,
+                                     database_client=database)
+            initialize_demo_schema(search, initial_records)
+            initialize_ifms_demo(database, search.load_records())
+            with SearchServer(settings.port, search, settings.ollama_enabled, bind_host=settings.bind_host,
+                              role_config=role_config) as server:
+                server.ready.set()
+                print(f"Workplace Global Search API listening on http://{settings.bind_host}:{server.server_port} (pgvector)", flush=True)
+                server.serve_forever()
+    except KeyboardInterrupt:
+        pass
     except ValueError as error:
         parser.error(str(error))
-    with SearchServer(settings.port, search, settings.ollama_enabled, bind_host=settings.bind_host,
-                      role_config=role_config) as server:
-        server.ready.set()
-        print(f"Workplace Global Search API listening on http://{settings.bind_host}:{server.server_port}", flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
 
 
 if __name__ == "__main__":

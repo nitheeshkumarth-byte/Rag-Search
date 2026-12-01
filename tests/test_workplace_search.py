@@ -82,6 +82,41 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertEqual(self.ids("Where can I find gate passes?"), ["route-gatePasses"])
         self.assertEqual(self.result("Problems related to electrical equipment")["intent"], "hybrid")
 
+    def test_collection_name_finds_records_and_explicit_navigation_finds_a_route(self):
+        reception = DEMO_ROLES["receptionist"][1]
+        visitors = self.search.search("Visitors", reception)
+        self.assertEqual(visitors["intent"], "collection_search")
+        self.assertIn("VIS-101", [row["id"] for row in visitors["results"]])
+        self.assertTrue(all(row["type"] == "record" and row["collection"] == "visitors" for row in visitors["results"]))
+        self.assertNotIn("VIS-104", [row["id"] for row in visitors["results"]])
+        self.assertEqual(self.search.search("Open visitors", reception)["results"][0]["id"], "route-visitors")
+
+    def test_employee_leave_threshold_counts_completed_requests_per_authorized_employee(self):
+        def add_leave_history(state):
+            leaves = state["collections"]["employeeLeaves"]
+            for index, (employee, start, end, status) in enumerate((
+                (1, "2026-11-01", "2026-11-04", "approved"),
+                (1, "2026-11-07", "2026-11-07", "completed"),
+                (1, "2026-11-10", "2026-11-10", "approved"),
+                (1, "2026-12-12", "2026-12-12", "approved"),
+                (1, "2026-11-12", "2026-11-12", "pending"),
+                (2, "2026-11-02", "2026-11-05", "approved"),
+                (2, "2026-11-09", "2026-11-09", "approved"),
+                (2, "2026-11-20", "2026-11-30", "approved"),
+            ), 1):
+                leaves.append(dict(id=f"LV-TEST-{index:03}", employeeId=f"EMP-DEMO-EMPLOYEE-{employee:02}",
+                                   start=start, end=end, status=status, workplaceId="demo", siteId="main"))
+
+        self.update_state(add_leave_history)
+        result = self.result("employees who have take more than 2 leaves", collections=["employees"])
+        self.assertEqual((result["intent"], result["total"]), ("leave_threshold", 1))
+        self.assertEqual([row["title"] for row in result["results"]], ["Nisha Varma"])
+        self.assertEqual(result["results"][0]["leaveRequestCount"], 3)
+        self.assertEqual(set(result["results"][0]["leaveRequestIds"]), {"LV-TEST-001", "LV-TEST-002", "LV-TEST-003"})
+        self.assertEqual(self.result("How many employees took over two leave requests?")["total"], 1)
+        denied = self.search.search("employees who took more than 2 leaves", DEMO_ROLES["receptionist"][1])
+        self.assertEqual((denied["intent"], denied["results"]), ("access_limited", []))
+
     def test_demo_populates_every_search_field(self):
         collections = self.search.load_records()
         for key in WORKPLACE_COLLECTIONS:
@@ -104,6 +139,7 @@ class WorkplaceSearchTest(unittest.TestCase):
             return field_values(item[name], rest)
 
         before = self.search.load_records()
+        self.search.replace_records({name: rows for name, rows in before.items() if name != "employees"})
         initialize_demo_schema(self.search, lambda: self.fail("existing records should be kept"))
         models = load_workplace_schema()["models"]
         catalog = self.search.client.get_collection(SCHEMA_COLLECTION, embedding_function=None)
@@ -127,7 +163,7 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertFalse(self.search.projection.keys() - WORKPLACE_COLLECTIONS)
         dictionary = self.search.client.get_collection(RELATIONSHIP_COLLECTION, embedding_function=None)
         joins = json.loads(dictionary.get(ids=["join-keys"], include=["documents"])["documents"][0])
-        self.assertEqual(len(joins["relationships"]), 13)
+        self.assertEqual(len(joins["relationships"]), 14)
         for name, record_ids in joins["sample"]["records"].items():
             self.assertLessEqual(set(record_ids), {row.get("id") for row in saved[name]})
         stored_roles = {role["id"] for role in saved["ALL_ROLES"]}
@@ -142,6 +178,12 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertEqual(self.ids("Materials linked to GP-SITE-901"), ["MAT-SITE-901"])
         self.assertEqual(self.ids("Permits linked to WP-SITE-901"), ["WP-SITE-902"])
         self.assertEqual(self.ids("Patrol checkpoints linked to RT-SITE-901"), ["FP-SITE-901"])
+        self.assertEqual(self.ids("Tickets linked to AST-BATCH-001"), ["ST-BATCH-001"])
+        self.assertEqual(self.ids("Materials linked to INV-BATCH-001"), ["MAT-BATCH-001"])
+        self.assertEqual(self.result("Count low stock inventory items")["total"], 2)
+        employee = self.search.search("EMP-DEMO-EMPLOYEE-01", DEMO_ROLES["employee"][1])
+        self.assertEqual(employee["results"][0]["title"], "Nisha Varma")
+        self.assertNotIn("@", employee["results"][0]["description"])
         self.assertEqual(self.search.search("Materials linked to GP-SITE-901", DEMO_ROLES["receptionist"][1])["results"], [])
         def incident_ids(role, query):
             return {row["id"] for row in self.search.search(query, DEMO_ROLES[role][1])["results"]}
@@ -153,9 +195,9 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertEqual(incident_ids("security-supervisor", "INC-SITE-910"), set())
         self.assertEqual(incident_ids("site-admin", "INC-SITE-910"), {"INC-SITE-910"})
         incident_count = self.search.search("Count incidents by status", DEMO_ROLES["site-admin"][1], limit=1)
-        self.assertEqual(incident_count["total"], 100)
-        self.assertEqual(sum(group["count"] for group in incident_count["aggregations"]), 100)
-        self.assertEqual(len({row["id"] for row in saved["incidents"]}), 100)
+        self.assertEqual(incident_count["total"], 112)
+        self.assertEqual(sum(group["count"] for group in incident_count["aggregations"]), 112)
+        self.assertEqual(len({row["id"] for row in saved["incidents"]}), 112)
         initialize_demo_schema(self.search, lambda: self.fail("existing records should be kept"))
         self.assertEqual(self.search.load_records(), saved)
 
@@ -842,7 +884,7 @@ class WorkplaceSearchTest(unittest.TestCase):
             return {**search("VIS-101", scope, **options), "intent": "hybrid", "total": None}
 
         with (patch.object(self.search, "search", side_effect=first_pass_misses) as lookup,
-              patch("rag.agent.ollama_json", return_value=json.dumps({"action": "refine", "query": refined})) as planner,
+              patch("rag.agent.ollama_json", return_value=json.dumps({"action": "refine", "query": refined, "reply": ""})) as planner,
               patch("rag.agent.generate_answer", return_value=answer) as verify):
             handler.post_input(query, {"role": "receptionist", "conversation_id": None,
                                        "filters": {"collections": ["visitors"], "date": "2026-11-27"}})
@@ -898,7 +940,7 @@ class WorkplaceSearchTest(unittest.TestCase):
         handler = self.handler()
         handler.server.ollama_enabled = True
         handler.session_id = Mock(return_value="demo-owner")
-        proposal = json.dumps({"action": "refine", "query": "Gate pass transport documents"})
+        proposal = json.dumps({"action": "refine", "query": "Gate pass transport documents", "reply": ""})
         with (patch.object(self.search, "search", side_effect=lambda text, scope, **options: insufficient_result(text)) as lookup,
               patch("rag.agent.ollama_json", return_value=proposal) as planner):
             handler.post_input("Where is the visitor liaison?", {"answer": "agentic", "role": "receptionist"})
@@ -912,6 +954,53 @@ class WorkplaceSearchTest(unittest.TestCase):
             handler.get_output(handler.send_json.call_args.args[1]["output"].split("?", 1)[1])
             self.assertEqual(handler.send_json.call_args.args[1]["intent"], "conduct_warning")
             planner.assert_called_once()
+
+    def test_general_chat_uses_no_workplace_excerpts_or_cards(self):
+        handler = self.handler()
+        handler.server.ollama_enabled = True
+        handler.session_id = Mock(return_value="demo-owner")
+        initial = {**self.result("VIS-101"), "intent": "hybrid", "total": None}
+        reply = {"action": "chat", "query": "", "reply": "A hexagon has six sides."}
+        query = "How many sides does a hexagon have?"
+        with (patch.object(self.search, "search", return_value=initial),
+              patch("rag.agent.generate_answer", return_value='{"evidence":[]}'),
+              patch("rag.agent.ollama_json", return_value=json.dumps(reply)) as planner):
+            handler.post_input(query, {})
+            status, receipt = handler.send_json.call_args.args
+            self.assertEqual(status, 201)
+            handler.get_output(receipt["output"].split("?", 1)[1])
+            result = handler.send_json.call_args.args[1]
+            self.assertEqual(result["retrieval"], {"route": "chat"})
+            self.assertEqual(result["answerStatus"], "conversational")
+            self.assertEqual(result["summary"], reply["reply"])
+            self.assertEqual((result["results"], result["sources"]), ([], []))
+            self.assertEqual(planner.call_args.args[1], {"query": query, "excerpts": {}, "allow_general_chat": True})
+
+    def test_missing_workplace_and_private_questions_reject_chat_fallback(self):
+        handler = self.handler()
+        handler.server.ollama_enabled = True
+        handler.session_id = Mock(return_value="demo-owner")
+        reply = {"action": "chat", "query": "", "reply": "Something unverified."}
+        with (patch.object(self.search, "search", side_effect=lambda text, scope, **options: insufficient_result(text)),
+              patch("rag.agent.ollama_json", return_value=json.dumps(reply)) as planner):
+            for query in ("What caused the outage at our site?", "Who is Narendra's lover?",
+                          "Who is coordinating supplier orientation for the Cypress Controls guest?"):
+                handler.post_input(query, {})
+                handler.get_output(handler.send_json.call_args.args[1]["output"].split("?", 1)[1])
+                output = handler.send_json.call_args.args[1]
+                self.assertEqual(output["answerStatus"], "insufficient_evidence")
+                self.assertFalse(planner.call_args.args[1]["allow_general_chat"])
+
+    def test_greeting_skips_the_index_and_provider(self):
+        handler = self.handler()
+        with patch.object(self.search, "search") as lookup, patch("api.agent_search") as agent:
+            handler.post_input("Hello!", {})
+            handler.get_output(handler.send_json.call_args.args[1]["output"].split("?", 1)[1])
+            result = handler.send_json.call_args.args[1]
+            self.assertEqual(result["retrieval"], {"route": "chat"})
+            self.assertIn("How can I help?", result["answer"])
+            lookup.assert_not_called()
+            agent.assert_not_called()
 
     def test_conversation_request_scope_and_expiry(self):
         handler = self.handler()

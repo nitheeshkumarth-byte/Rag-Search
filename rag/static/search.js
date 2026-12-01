@@ -6,6 +6,8 @@ const roleScope = document.querySelector('#role-scope');
 const roleUsers = document.querySelector('#role-users');
 const roleUserNames = document.querySelector('#role-user-names');
 const recordDate = document.querySelector('#record-date');
+const advancedOptions = document.querySelector('#advanced-options');
+const advancedLabel = document.querySelector('#advanced-label');
 const limit = document.querySelector('#limit');
 const mode = document.querySelector('#mode');
 const answer = document.querySelector('#answer');
@@ -17,6 +19,7 @@ const answerText = document.querySelector('#answer-text');
 const answerPoints = document.querySelector('#answer-points');
 const answerExplanation = document.querySelector('#answer-explanation');
 const explanationText = document.querySelector('#explanation-text');
+const matchedCollections = document.querySelector('#matched-collections');
 const sampleCreation = document.querySelector('#sample-creation');
 const sampleDescription = document.querySelector('#sample-description');
 const createSample = document.querySelector('#create-sample');
@@ -53,9 +56,16 @@ function updateRoleScope() {
     option.hidden = option.disabled;
   }
   if (collection.selectedOptions[0]?.disabled) collection.value = '';
+  updateAdvancedLabel();
   roleScope.textContent = aggregateOnly === 'true'
     ? `This role can view counts and summaries for ${allowed.size} collections.`
-    : `This demo role can search ${allowed.size} collections. The date filter matches the record’s registered date.`;
+    : `Global search covers ${allowed.size} collections for this role.`;
+}
+
+function updateAdvancedLabel() {
+  if (!advancedLabel) return;
+  const count = Number(Boolean(collection.value)) + Number(Boolean(recordDate.value));
+  advancedLabel.textContent = count ? `Advanced options (${count} active ${count === 1 ? 'filter' : 'filters'})` : 'Advanced options';
 }
 
 function clearConversation(message) {
@@ -123,7 +133,7 @@ query.addEventListener('input', () => {
         const item = document.createElement('li');
         const button = document.createElement('button');
         button.type = 'button';
-        button.textContent = record.title;
+        button.textContent = record.type === 'record' ? `${record.title} · ${record.collectionLabel}` : record.title;
         button.dataset.query = record.type === 'record' ? record.id : record.title;
         item.append(button);
         suggestions.append(item);
@@ -154,8 +164,12 @@ form.addEventListener('keydown', event => {
     suggestions.querySelector('button')?.focus();
   }
 });
-collection?.addEventListener('change', closeSuggestions);
-recordDate?.addEventListener('change', closeSuggestions);
+for (const control of [collection, recordDate]) {
+  control?.addEventListener('change', () => {
+    closeSuggestions();
+    updateAdvancedLabel();
+  });
+}
 
 function clearResults() {
   overviewRequest?.abort();
@@ -165,6 +179,7 @@ function clearResults() {
   answerPoints.replaceChildren();
   answerPoints.hidden = true;
   answerExplanation.hidden = true;
+  matchedCollections.hidden = true;
   sampleCreation.hidden = true;
   createSample.onclick = null;
   sourceCount.hidden = true;
@@ -204,7 +219,7 @@ function renderRecord(record, evidence = []) {
   const metadata = document.createElement('p');
   metadata.className = 'record-meta';
   const collectionName = record.type === 'directory' ? 'Reception directory'
-    : record.collection.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+    : record.collectionLabel ?? record.collection;
   const assigned = record.assignedDate ? `Assigned ${record.assignedDate}` : '';
   const registration = record.registrationPoint ? `Registration: ${record.registrationPoint}` : '';
   metadata.textContent = [record.id, collectionName, record.status, record.route, assigned, registration].filter(Boolean).join(' · ');
@@ -234,7 +249,7 @@ function showResults(output, overview) {
   status.textContent = '';
   const warning = intent === 'conduct_warning';
   outputPanel.classList.toggle('conduct-warning', warning);
-  answerTitle.textContent = warning ? 'Warning' : 'Answer';
+  answerTitle.textContent = warning ? 'Warning' : intent === 'chat' ? 'General answer' : 'Answer';
   explanationText.textContent = overview?.explanation ?? explanation ?? '';
   answerExplanation.hidden = !explanationText.textContent;
   if (output.sampleCreation) showSampleCreation(output);
@@ -242,6 +257,12 @@ function showResults(output, overview) {
     answerText.textContent = generated.answer ?? summary;
     answerPanel.hidden = false;
     return;
+  }
+  const groups = output.matchedCollections ?? [];
+  matchedCollections.hidden = groups.length < 2;
+  if (!matchedCollections.hidden) {
+    const labels = groups.map(({ label, shown }) => `${label} (${shown})`);
+    matchedCollections.textContent = `Showing matches in ${new Intl.ListFormat('en').format(labels)}.`;
   }
   const evidence = generated.answerStatus === 'grounded' ? generated.evidence ?? [] : localPoints ?? [];
   const evidenceById = new Map();
@@ -379,5 +400,7 @@ document.querySelector('.examples')?.addEventListener('click', event => {
   mode.value = sample.dataset.mode || 'auto';
   answer.disabled = mode.value === 'suggest';
   answer.value = sample.dataset.answer || (answer.disabled ? 'false' : 'adaptive');
+  advancedOptions.open = Boolean(collection.value || recordDate.value || answer.value !== 'adaptive' || mode.value !== 'auto');
+  updateAdvancedLabel();
   form.requestSubmit();
 });

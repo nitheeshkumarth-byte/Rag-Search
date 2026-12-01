@@ -3,6 +3,7 @@
 from datetime import date, timedelta
 
 from .schema_registry import COLLECTIONS
+from .ifms_samples import register_samples
 
 
 def demo_records(today=None):
@@ -171,12 +172,13 @@ def demo_records(today=None):
         "patrolAlerts": {"checkpointName": "North loading checkpoint", "severity": "medium", "status": "open"},
         "sosAlerts": {"severity": "low"},
         "shiftHandovers": {"supervisorStatus": "reviewed"},
-        "serviceTickets": {"assetName": "Loading bay roller door", "category": "Mechanical", "location": "North loading bay",
+        "serviceTickets": {"assetName": "Loading bay roller door", "assetId": "AST-DEMO-001", "category": "Mechanical", "location": "North loading bay",
                            "priority": "high", "vendor": "Northstar Facilities"},
         "auditLogs": {"severity": "info", "status": 200},
     }
     for key, values in examples.items():
         collections[key][0].update(values)
+    collections.update(register_samples())
     for key, rows in collections.items():
         for row in rows:
             row.setdefault("workplaceId", "demo")

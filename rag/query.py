@@ -24,7 +24,7 @@ STATUS_PHRASES = {
     "pending collection": "pending collection", "awaiting approval": "pending", "pending": "pending", "checked in": "checked in",
     "checked out": "checked out", "approved": "approved", "available": "available",
     "unresolved": "unresolved", "resolved": "resolved", "open": "open", "closed": "closed",
-    "cancelled": "cancelled", "rejected": "rejected",
+    "cancelled": "cancelled", "rejected": "rejected", "low stock": "low stock", "in stock": "in stock", "in repair": "in repair",
 }
 FLAGS = {
     "visitors": ("isOverstay", r"\b(?:overstay\w*|stayed longer|exceeded (?:their |the )?expected)\b"),
@@ -83,6 +83,13 @@ GUARDS_ON_DUTY = re.compile(
     r"^(?:how many|count(?: of)?|total) (?:security )?(?:guards?|gaurds?) (?:are |were )?(?:currently )?on duty(?: now)?"
     + COUNT_DATE_SUFFIX
 )
+LEAVE_THRESHOLD = re.compile(
+    r"^(?:(?P<count>how many|count(?: of)?|number of) |(?:which|list|show(?: me)?) )?"
+    r"employees? (?:who |that )?(?:have |has )?(?:take|taken|took|had|with) (?:more than|over) "
+    r"(?P<threshold>[0-9]{1,5}|zero|one|two|three|four|five|six|seven|eight|nine|ten) "
+    r"(?:leaves?|leave requests?)$"
+)
+LEAVE_NUMBERS = {word: index for index, word in enumerate("zero one two three four five six seven eight nine ten".split())}
 
 
 @dataclass(frozen=True)
@@ -92,10 +99,15 @@ class Plan:
     filters: tuple[tuple[str, str], ...] = ()
     grouped: bool = False
     count_mode: str | None = None
+    leave_threshold: int | None = None
 
 
 def plan_query(query, today):
     text = normalize(query)
+    if leave := LEAVE_THRESHOLD.fullmatch(text):
+        threshold = leave["threshold"]
+        return Plan("count" if leave["count"] else "leave_threshold", "employeeLeaves",
+                    leave_threshold=int(threshold) if threshold.isdecimal() else LEAVE_NUMBERS[threshold])
     if movement := (VISITOR_MOVEMENTS.fullmatch(text) or UNLOADING_VEHICLES.fullmatch(text)
                     or EXPIRED_GATE_PASS_EXITS.fullmatch(text) or GUARDS_ON_DUTY.fullmatch(text)):
         day = movement["day"]
@@ -115,7 +127,7 @@ def plan_query(query, today):
         return Plan("count", "visitors", filters, count_mode="visitor_movements")
     phrase = f" {text} "
     collection = next((key for alias, key in ALIASES if f" {alias} " in phrase), None)
-    if re.search(r"^(how (?:do|can|should|to)\b|help\b|guide\b)", text):
+    if (collection or text in {"help", "guide"}) and re.search(r"^(how (?:do|can|should|to)\b|help\b|guide\b)", text):
         return Plan("help", collection)
     missing_permit_entry = (
         MISSING_WORK_PERMIT.search(text) and CONFIRMED_ENTRY.search(text)
@@ -133,8 +145,10 @@ def plan_query(query, today):
     navigation = r"^(?:open|go to|navigate to|create|register|new|where (?:can|do) i (?:find|see|open|view))\b"
     it_tickets = collection == "serviceTickets" and IT_TICKETS.search(text)
     open_it = it_tickets and text.startswith("open ")
-    if collection and (any(text == alias for alias, _ in ALIASES) or (not open_it and re.match(navigation, text))):
+    if collection and not open_it and re.match(navigation, text):
         return Plan("navigation", collection)
+    if collection and any(text == alias and key == collection for alias, key in ALIASES):
+        return Plan("collection_search", collection)
     lounge_presence = collection in {None, "visitors"} and LOUNGE_PRESENCE.search(text)
     if lounge_presence:
         collection = "visitors"
@@ -213,6 +227,8 @@ def plan_query(query, today):
         if level_match:
             supported.add("with")
         if set(words(remainder)) - supported:
+            if collection is None:
+                return Plan("hybrid", None, tuple(filters))
             raise ValueError("Counts support collection, status, date, reception registration, ticket assignment and resolution, "
                              "visitor entries and exits, unloading vehicle entries, confirmed entries without work permits, "
                              "overstay, and status grouping.")

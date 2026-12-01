@@ -10,11 +10,13 @@ EXPLANATORY_QUERY = re.compile(
     r"explain|describe|compare|recommend|suggest|tell me)\b"
 )
 LOOKUPS = frozenset({"identifier", "relationship", "directory", "navigation", "help"})
-STRUCTURED = frozenset({"count", "summary", "filtered_search", "lounge_presence"})
+STRUCTURED = frozenset({"count", "summary", "filtered_search", "lounge_presence", "collection_search", "leave_threshold"})
 
 
 def choose_route(query, result):
     intent = result["intent"]
+    if intent == "chat":
+        return "chat"
     if intent in LOOKUPS:
         return "lookup"
     if intent in STRUCTURED or (intent == "insufficient_evidence" and result.get("explanation")):

@@ -23,7 +23,9 @@ To run an installed wheel in a different workspace, copy `.env.example` into tha
 
 To create the distribution, install the `build` utility and run `python -m build` from this checkout. The wheel uses the runtime dependency pins in `requirements.txt`.
 
-Open `http://127.0.0.1:8775/search` for a search bar and demo role selector with answers and results below them. The server's configured default role applies until you select a different role. Open `http://127.0.0.1:8775/` for the test page with prefilled API inputs and sample queries. ChromaDB stores both the workplace records and their MiniLM embeddings. The backend applies the role policy first, then runs exact lookups, structured counts, and BM25 ranking on the permitted records. Reciprocal rank fusion combines keyword and vector rankings for hybrid searches.
+Open `http://127.0.0.1:8775/search` for a search bar and demo role selector with answers and results below them. The server's configured default role applies until you select a different role. Open `http://127.0.0.1:8775/` for the test page with prefilled API inputs and sample queries. PostgreSQL stores workplace records and their MiniLM embeddings using the pgvector extension. The backend applies the role policy first, then runs exact lookups, structured counts, and BM25 ranking on the permitted records. Reciprocal rank fusion combines keyword and vector rankings for hybrid searches.
+
+Global results are ranked together across the collections your role can access. Try `Tata Steel` to find records in several collections in one search. Typing `Visitors` finds visitor records, and `Open visitors` finds the navigation entry. The test page keeps optional collection and date filters under **Advanced options**. The API's `matchedCollections` reports how many displayed records came from each collection.
 
 The API loads `.env` from the working directory. Process environment variables override `.env` values. The first startup downloads MiniLM if the cache is empty.
 
@@ -32,20 +34,29 @@ The API loads `.env` from the working directory. Process environment variables o
 | `SEARCH_BIND_HOST` | `127.0.0.1` | Listener address. |
 | `SEARCH_PORT` | `8775` | HTTP port. |
 | `SEARCH_DATA_DIR` | `data` | Runtime directory. Relative paths resolve from the working directory. |
+| `SEARCH_DATABASE_URL` | Empty | Optional PostgreSQL connection string. Empty starts the bundled, password-protected local PostgreSQL database under `data/postgres/`. |
 | `SEARCH_ROLES_FILE` | Packaged `rag/roles.json` | JSON role policy file. Relative paths resolve from the working directory. |
 | `SEARCH_ENABLE_OLLAMA` | `true` | Enables optional answers via local Ollama. |
 | `OLLAMA_MODEL` | `llama3.1:8b` | Locally installed generation model. |
 
 ### How search works
 
-1. The demo initializes `data/workplace.chroma/` once. If a previous `data/demo.sqlite3` exists, the first startup imports its records read-only. Otherwise, it uses the synthetic fixture. Later restarts keep the stored records.
-2. One Chroma collection holds the current record snapshot and its vector references. A second collection holds the chunks and their embeddings from local `all-MiniLM-L6-v2`. The model cache lives in `data/models/`.
-3. Each request applies collection and row permissions. Exact IDs, dates, counts, and relationships use the authorized snapshot. Keyword ranking runs in memory with BM25. Semantic retrieval supplies only eligible vector IDs to Chroma.
+1. On first startup, PostgreSQL imports the saved record snapshot from `data/workplace.chroma/` if present, or imports the older `data/demo.sqlite3` snapshot. A fresh installation seeds the synthetic fixture. The service recomputes embeddings with the existing MiniLM model. Later restarts reuse PostgreSQL data.
+2. PostgreSQL stores snapshots and schema dictionaries as JSONB in `rag_documents`. `rag_chunks` holds context text and `vector(384)` embeddings. `rag_workplace_records` exposes individual records for database inspection. The model cache lives in `data/models/`.
+3. Each request applies collection and row permissions. Exact IDs, dates, counts, and relationships use the authorized snapshot. Keyword ranking runs in memory with BM25. Semantic retrieval uses exact pgvector cosine distance over eligible chunk IDs.
 4. `POST /api/input` completes the search and creates a short-lived receipt. `GET /api/output` returns the result from the same running service. Restarting the service clears outstanding receipts.
 
 ### View the full schema and sample data
 
-The [Workplace field dictionary](rag/workplace_schema.json) contains the 45 models and 1,098 documented field paths from the supplied schema. On first startup with this schema, the demo preserves existing values and fills missing fields on representative records. A separate Chroma collection holds the full typed examples, including nested fields and models for client registers and dashboards. Search still uses the 23 shared collections and the approved field projection. Sample PINs and contact details are fictional and have no effect on authentication or role policies.
+The [Workplace field dictionary](rag/workplace_schema.json) documents the models and field paths from the supplied schema. On first startup with this schema, the demo preserves existing values and fills missing fields on representative records. PostgreSQL stores the typed examples and relationship dictionary alongside the snapshot. Search uses 26 collections and an approved field projection. Sample PINs and contact details are fictional and have no effect on authentication or role policies.
+
+### Inspect the full IFMS demo database
+
+Startup populates the [normalized IFMS demo schema](rag/ifms_demo.sql) under `ifms_demo` in the same PostgreSQL database. It covers organizations, sites, zones, employees and permissions, reception and visitors, vehicle and material passes, stock and inventory movements, contractors and permits, security patrols and alerts, assets, service tickets, and audit records. It is a synthetic seed for development. Its location examples use JSONB coordinates for the bundled PostgreSQL setup, and verification fields use disabled placeholders.
+
+In a PostgreSQL client, inspect `ifms_demo.inventory_items`, `ifms_demo.inventory_movements`, `ifms_demo.users`, `ifms_demo.visitor_passes`, and `ifms_demo.enterprise_assets`. Global search uses the pgvector index in `public` built from the demo snapshot. Try `Count low stock inventory items`, `Materials linked to INV-BATCH-001`, or `Tickets linked to AST-BATCH-001` as a role that can view the linked records.
+
+`Employees who have taken more than 2 leaves` groups completed leave requests by employee. Each request counts once, and its recorded end date must have passed. The search requires permission to see both the employee and their leave records.
 
 ```powershell
 .\.venv\Scripts\python.exe -m rag.workplace_schema
@@ -56,7 +67,11 @@ The [Workplace field dictionary](rag/workplace_schema.json) contains the 45 mode
 
 The demo also seeds a linked Cedar service yard scenario for 26 November 2026. Try `Materials linked to GP-SITE-901`, `Permits linked to WP-SITE-901`, or `Patrol checkpoints linked to RT-SITE-901` with a role that can view both sides. The relationship dictionary lists the schema's join rules and the synthetic record IDs. Client-only records such as assets and maintenance plans are available in the stored snapshot.
 
-The demo fills the incident register to 100 synthetic records when it starts. Use `Count incidents by status` as Site Admin to see the total and breakdown.
+The demo fills the incident register to at least 112 synthetic records when it starts. Use `Count incidents by status` as Site Admin to see the total and breakdown.
+
+The security demo includes North Gate and South Gate examples in all nine Security Supervisor collections. Try `Count incidents on 2026-12-01`, `Patrol checkpoints linked to RT-SEC-901`, or `SOS-SEC-902`. Select Security Guard to test the North Gate scope.
+
+The `BATCH` sample set adds ten records to each of 16 collections used by the demo role menus. Try `Materials linked to GP-BATCH-001` as Store Officer, `Patrol checkpoints linked to RT-BATCH-001` as Security Supervisor, or `ST-BATCH-001` as Technician.
 
 Try these paraphrases to test semantic search against the synthetic records.
 
@@ -69,13 +84,13 @@ Try these paraphrases to test semantic search against the synthetic records.
 
 ```text
 api.py                              HTTP endpoints and service startup
-  rag/                                Chroma storage, retrieval, ranking, guardrails, and conversation memory
+  rag/                                PostgreSQL storage, retrieval, ranking, guardrails, and conversation memory
 rag/static/                         Packaged browser test page
 evals.py                            Workplace retrieval evaluations
 tests/                              Automated tests
 requirements.txt                    Runtime dependency pins
 .env.example                        Local configuration template
-data/                               Chroma datastore and model files (ignored by Git)
+data/                               Local PostgreSQL data, credentials, and model cache (ignored by Git)
 ```
 
 ## API contract
@@ -97,6 +112,8 @@ Both pages request up to five suggestions after a 280 ms pause. Suggestion mode 
 
 Both pages default to **Adaptive + agentic**. Counts and structured filters use the local index. IDs, links, directory entries, and navigation use their direct lookups. Keyword and semantic search handle record lookups, while open-ended questions and requests with weak evidence can involve Ollama to verify quotes and propose one refined query. The `retrieval.route` field shows the path selected. Every search uses the original server-resolved role, record filters, and conversation scope. Agentic requests complete during `POST /api/input` so verified retry results are available to follow-up questions. Keep the session cookie when following their receipt and use `agent.searchPasses` to see whether the request searched once or twice.
 
+**General answer** is the conversational fallback for small talk and clearly general questions. Simple greetings work locally. Ollama can answer general questions using the query alone. Questions about workplace records and private people continue to require authorized evidence.
+
 With `answer: "auto"` the server offers an overview for supported questions with evidence. With `answer: "deferred"` it checks for evidence even when the query is a keyword or exact ID. `answer: true` still requests the inline API answer. Counts and navigation can return their local responses immediately.
 
 Use a query such as `How many tickets resolved yesterday?` to count resolution events recorded in a ticket's `lifecycleHistory`. Each visible ticket counts once per queried day, even if it was later reopened. The **Record date** control still filters by the ticket's creation date.
@@ -117,7 +134,7 @@ The role selector simulates 13 read-only search roles on synthetic data. The bac
 
 The simple search page shows sample names for each demo role. Visitor uses Mila Kapoor’s visit history, Employee / Host uses Nisha Varma’s attendance, leave and hosted visits, and Contractor Supervisor uses Dinesh Rao’s assigned work order. These roles use fixed synthetic assignments. Swetha is one of the sample receptionists.
 
-Startup adds the scenario records to ChromaDB and generates MiniLM embeddings for new records. Ollama uses authorized search results as evidence at query time.
+Startup adds the scenario records to PostgreSQL and generates MiniLM embeddings for new records. Ollama uses authorized search results as evidence at query time.
 
 The RAG guardrails return a local warning for recognized personal advances and requests for private staff contact details or credentials. The guard runs before retrieval and generation. Collection, site, and record access still come from the active role configuration.
 
@@ -217,7 +234,7 @@ Render `results` as text, show `total` when provided, and display `answerStatus`
 
 ### Use it in their Workplace workspace
 
-The supplied `api.py` initializes the local demo. A live workspace needs an authenticated adapter around `WorkplaceSearch` to map the host records, dates, and relationship keys to `rag/schema_registry.py`. Have a single trusted writer call `replace_records(collections)` with a complete snapshot when workplace data changes. The method prepares new vectors before publishing the updated snapshot and then removes unreferenced vectors. Give each workspace and projection a dedicated Chroma database or directory.
+The supplied `api.py` initializes the local demo. A live workspace needs an authenticated adapter around `WorkplaceSearch` to map the host records, dates, and relationship keys to `rag/schema_registry.py`. Set `SEARCH_DATABASE_URL` to a PostgreSQL database with pgvector available and pass the store as `database_client`. Have a trusted writer call `replace_records(collections)` with a complete snapshot when workplace data changes. A PostgreSQL transaction publishes records and their vectors together. Keep database access restricted to trusted processes because the underlying records include fields outside the search projection.
 
 1. Verify the workspace ID field used to scope records. The documented Workplace schema has no confirmed per-record workspace ID, and `workplaceId` exists in the synthetic fixture. A deployment that isolates each workspace in its own source database needs a trusted source adapter for that boundary.
 2. Configure an approved field projection and a separate search index per workspace and projection. Resolve view grants and row predicates from the existing sign-in system and construct a server-side `Scope` for each request. If business dates use a different timezone from the host, supply the workspace clock through `now`.
@@ -225,4 +242,4 @@ The supplied `api.py` initializes the local demo. A live workspace needs an auth
 
 ## Verification
 
-Run retrieval evaluations with `.\.venv\Scripts\python.exe evals.py`. They use real MiniLM and Chroma with a separate synthetic index. Run the guardrail and search tests with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. The guardrail tests simulate provider output and require no API key.
+Run retrieval evaluations with `.\.venv\Scripts\python.exe evals.py`. They use real MiniLM and pgvector with an isolated PostgreSQL database. Run the guardrail and search tests with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. The guardrail tests simulate provider output and require no API key.

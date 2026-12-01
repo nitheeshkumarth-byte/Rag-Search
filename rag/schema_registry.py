@@ -19,6 +19,10 @@ COLLECTIONS = {
     "couriers": Collection("Couriers", ("courier",), ("courierPartner", "awbNumber", "type", "department"), ("time",)),
     "employeeLeaves": Collection("Employee leaves", ("employee leave", "employees on leave"), ("days",), ("start",)),
     "attendance": Collection("Employee attendance", ("attendance",), (), ("date",)),
+    "employees": Collection("Employees", ("employee", "staff directory", "employee directory"), ("name", "department", "jobTitle")),
+    "assets": Collection("Assets", ("asset", "enterprise assets", "equipment register"), ("name", "category", "department", "location")),
+    "inventory": Collection("Inventory", ("inventory item", "inventory items", "stock", "stock items"),
+                            ("name", "sku", "category", "location", "quantityOnHand", "reorderLevel", "unit", "materialId")),
     "materials": Collection("Materials", ("material", "material dispatch", "material dispatches"),
                             ("description", "vendor", "type", "qty", "facilityPassId", "vehiclePassId", "challanNo", "ewayBillNo", "grnNumber", "invoiceNo", "po", "vehicleNo"), ("dispatchDate",)),
     "contractorCompanies": Collection("Contractor companies", ("contractor company",), ("name", "vendorCode")),
@@ -37,7 +41,7 @@ COLLECTIONS = {
     "sosAlerts": Collection("SOS alerts", ("sos alert",), ("reason", "location", "severity"), ("timestamp",)),
     "shiftHandovers": Collection("Shift handovers", ("shift handover",), ("shift",), ("timestamp",)),
     "serviceTickets": Collection("Service tickets", ("service ticket", "tickets", "ticket"),
-                                 ("title", "faultDescription", "location", "priority", "assetName", "category", "vendor"), ("created",)),
+                                 ("title", "faultDescription", "location", "priority", "assetName", "assetId", "category", "vendor"), ("created",)),
     "customRoles": Collection("Custom roles", ("custom role", "role permissions"), ("name",)),
     "notifications": Collection("Notifications", ("notification",), ("message", "type"), ("time",)),
     "auditLogs": Collection("Audit logs", ("audit log", "audit activity"), ("action", "module", "severity"), ("timestamp",)),
@@ -46,6 +50,7 @@ COLLECTIONS = {
 WORKPLACE_COLLECTIONS = frozenset(COLLECTIONS)
 FILTER_ONLY_FIELDS = {
     "gatePasses": frozenset({"entryPurpose", "entryRecordedAt", "exitRecordedAt", "validUntil"}),
+    "employeeLeaves": frozenset({"employeeId", "end"}),
     "incidents": frozenset({"entryOutcome", "workPermitStatus", "entryRecordedAt", "exitRecordedAt",
                             "permitExpiresAt", "personName"}),
     "serviceTickets": frozenset({"assignedAt", "lifecycleHistory"}),
@@ -53,15 +58,17 @@ FILTER_ONLY_FIELDS = {
     "visitors": frozenset({"registrationPoint", "entryRecordedAt", "exitRecordedAt", "loungeStatus", "loungeUpdatedAt"}),
 }
 
-IDENTIFIERS = frozenset({"vehicleNo", "awbNumber", "vendorCode", "rgpNumber", "workOrder", "challanNo", "ewayBillNo", "grnNumber", "invoiceNo", "po"})
+IDENTIFIERS = frozenset({"vehicleNo", "awbNumber", "vendorCode", "rgpNumber", "workOrder", "challanNo", "ewayBillNo", "grnNumber", "invoiceNo", "po", "sku"})
 
 STATUS_FIELDS = {key: "status" for key in WORKPLACE_COLLECTIONS if key not in {
     "contractorCompanies", "facilityPoints", "zoneTimings", "shiftHandovers", "customRoles", "notifications",
 }}
 STATUS_FIELDS["shiftHandovers"] = "supervisorStatus"
 
-# Each edge is usable in both directions. Assets are session-local and have no edge.
+# Each edge is usable in both directions.
 RELATIONSHIPS = (
+    ("serviceTickets", "assetId", "assets", "id"),
+    ("inventory", "materialId", "materials", "id"),
     ("workerAttendance", "workerId", "contractors", "id"),
     ("materials", "facilityPassId", "gatePasses", "id"),
     ("materials", "vehiclePassId", "gatePasses", "id"),
@@ -82,6 +89,7 @@ MODULE_ROUTES = {
     "workerAttendance": "/contractors", "routes": "/patrolling", "facilityPoints": "/patrolling",
     "zoneTimings": "/patrolling", "incidents": "/patrolling", "patrolAlerts": "/patrolling",
     "sosAlerts": "/patrolling", "shiftHandovers": "/patrolling", "serviceTickets": "/assets",
+    "assets": "/assets", "inventory": "/inventory", "employees": "/employees",
     "customRoles": "/rbac", "auditLogs": "/audit-logs",
 }
 

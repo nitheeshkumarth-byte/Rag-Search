@@ -14,7 +14,7 @@
     },
     "store-officer": {
       "label": "Store Officer",
-      "collections": ["materials", "gatePasses"],
+      "collections": ["materials", "gatePasses", "inventory", "assets"],
       "sites": ["main"],
       "includeRestricted": false,
       "aggregateOnly": false,
@@ -73,7 +73,7 @@
     },
     "employee": {
       "label": "Employee / Host",
-      "collections": ["visitors", "attendance", "employeeLeaves"],
+      "collections": ["visitors", "attendance", "employeeLeaves", "employees", "assets"],
       "sites": ["main"],
       "includeRestricted": false,
       "aggregateOnly": false,
@@ -118,7 +118,7 @@
     },
     "technician": {
       "label": "Technician",
-      "collections": ["serviceTickets", "materials", "permits"],
+      "collections": ["serviceTickets", "materials", "permits", "assets"],
       "sites": ["main"],
       "includeRestricted": false,
       "aggregateOnly": false,

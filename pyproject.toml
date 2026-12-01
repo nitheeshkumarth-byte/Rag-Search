@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "workplace-rag-search"
 version = "0.1.0"
-description = "Hybrid SQLite and Chroma search service for workplace records"
+description = "PostgreSQL and pgvector search service for workplace records"
 readme = "README.md"
 requires-python = ">=3.11"
 dynamic = ["dependencies"]
@@ -22,4 +22,4 @@ include-package-data = false
 dependencies = {file = ["requirements.txt"]}
 
 [tool.setuptools.package-data]
-rag = ["roles.json", "workplace_schema.json", "static/*.html", "static/*.css", "static/*.js"]
+rag = ["roles.json", "workplace_schema.json", "*.sql", "static/*.html", "static/*.css", "static/*.js"]
