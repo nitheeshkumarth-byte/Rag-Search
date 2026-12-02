@@ -23,3 +23,6 @@ __pycache__/
 # Local planning files
 /.agents/
 /openspec/
+
+# Local research scripts, review drafts, and benchmark datasets
+/experiments/

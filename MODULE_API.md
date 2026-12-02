@@ -53,7 +53,7 @@ For follow-ups, send `"conversation_id": null` on the first request and the retu
 
 Set `SEARCH_API_IDENTITIES_FILE` to enable the module's trusted credential registry. Your application server sends `Authorization: Bearer <credential>` on both requests and any overview request. Keep the credential server-side and forward the stream through your application backend where needed. The credential sets the role. Use the receipt URLs unchanged. A receipt stops working if the credential or authorized snapshot changes.
 
-Authenticated mode disables demo pages and sample writes. The module enforces loopback Host and Origin rules. A separate website can call it from a trusted backend or through a same-origin proxy that supplies the expected upstream Host. See the [staging identity plan](PHASE6_STAGING.md) for the outstanding production identity checks.
+Authenticated mode disables demo pages and sample writes. The module enforces loopback Host and Origin rules. A separate website can call it from a trusted backend or through a same-origin proxy that supplies the expected upstream Host.
 
 ## Errors
 

@@ -242,33 +242,9 @@ The supplied `api.py` initializes the local demo. A live workspace needs an auth
 2. Configure an approved field projection and a separate search index per workspace and projection. Resolve view grants and row predicates from the existing sign-in system and construct a server-side `Scope` for each request. If business dates use a different timezone from the host, supply the workspace clock through `now`.
 3. Bind receipts to the authenticated user and workspace, and enforce access when returning output. Both routes need the application's authorization checks. Keep the Ollama service on the search server's loopback interface.
 
-## Verification
-
-Run `python evals.py --ranking ranking_evals.jsonl` to benchmark the current ranking on graded, role-scoped IFMS queries. The report includes Recall@5, Precision@5, MRR@5, NDCG@5, retrieval p95, and the judged results missing from each top five. The labels cover a small synthetic benchmark, and the timing measures local retrieval without Ollama.
-
-### Local search tuning experiment
-
-Install the optional training libraries with `python -m pip install torch numpy scikit-learn` and run `python tune_search.py` from the project root. Use `--agent` to include an end-to-end pass over the synthetic questions with the local Ollama model. That option can take several minutes.
-
-The experiment fits a contrastive adapter over the frozen 384-dimensional MiniLM output and a lightweight reranker using synthetic workplace examples scoped by each configured role. It selects similar records the role can view as hard negatives, including IT tickets with similar symptoms and different causes. Aggregate-only roles contribute structured query examples without row-level training pairs. The report lists training coverage by role and collection, measures Recall@5 and Recall@20 on held-out scenarios, and records access checks for each role. A separate labeled query set compares a learned intent classifier with the existing adaptive routing rules.
-
-The run writes metrics and candidate weights to `data/search-experiment.json`. Its temporary pgvector database uses a separate embedding revision for the adapted index. The optional agent trace records the test case number, intent, answer status, search-pass count, and whether the final results included a judged match. It excludes the question text, role, record IDs, excerpts, and generated answer. The experiment leaves the live service on its configured models.
-
-The fusion sweep tests hybrid score weights of 100%, 90%, 75%, 50%, 25%, and 0% on `ranking_development.jsonl`. It selects the highest nDCG among settings that meet development baseline recall, then evaluates that setting on `ranking_evals.jsonl`. Use `--development` and `--benchmark` to supply alternate splits. The report records each split's SHA-256 hash, per-query misses, per-role results for roles present in each split, and micro-averaged recall.
-
-Run `python full_search_eval.py` to audit the global search across configured roles and collections against a temporary synthetic database. The report includes exact ID checks, out-of-scope record checks, independently calculated counts, navigation, a routing confusion matrix, aggregate-role checks, and repeated retrieval timings. First-pass timing uses a freshly seeded database without forcing an operating-system cache reset.
-
-Run `python full_search_eval.py --agent-only --output data/full-search-agent-evaluation.json` for the small local Ollama suite. It checks route selection, expected records, grounded answer status, search-pass limits, and elapsed time.
-
-Run `python encoder_experiment.py` with the optional `sentence-transformers` package and a local copy of `BAAI/bge-small-en-v1.5` in the Hugging Face cache. The default CPU experiment samples up to three authorized examples per role with contrastive negatives. Use `--per-role 0` for the full synthetic training set. The comparison uses one record snapshot and rebuilds a separate pgvector index for each encoder. Model weights and the versioned evaluation report are written under `data/`.
-
-Use `python encoder_experiment.py --calibrate-model data/full-encoder-experiment-model --output data/full-encoder-calibration.json` to tune confidence thresholds on separate development examples and evaluate the selected thresholds against the holdout. Use `python full_search_eval.py --routing-only` for the authored natural-language routing suite.
-
-Pass both `--encoder-model` and `--encoder-calibration` to `full_search_eval.py` to run the full authorization matrix against that candidate. The command verifies that the calibration report matches the checkpoint before indexing.
+## Runtime options
 
 Set the `rag.generate` logger to DEBUG to inspect local Ollama request outcomes, elapsed time, and provider-reported load, prompt, and generation durations in nanoseconds. The log includes token counts and derived generation speed when available.
-
-### Phase 3 readiness and results-first answers
 
 Send `"answer": "stream"` to `POST /api/input`. Fetch the returned `output` URL first to render the results, then open the optional `overview` URL using EventSource and the same browser session. The stream emits `pending` followed by `overview` or `unavailable`. Answers are verified against authorized excerpts before they are emitted. Exact lookups and structured searches are answered from the retrieved records.
 
@@ -276,39 +252,14 @@ Use `"answer": "agentic-stream"` to defer adaptive agent execution as well. The 
 
 The local Ollama runtime accepts `OLLAMA_REQUEST_TIMEOUT`, `OLLAMA_OUTPUT_TOKENS`, `OLLAMA_KEEP_ALIVE`, and optional `OLLAMA_WARM_UP`. One generation request can run at a time. Three provider failures open a 30-second circuit. Retrieval continues while generation is busy or unavailable.
 
-Run `python phase3_readiness.py` with the optional experiment dependencies to compare the frozen encoders and reranker, fingerprint their artifacts, and measure concurrent and repeated retrieval. Use `--retrieval` and `--routing` for independently reviewed JSONL sets. The included sets are starters for the larger release benchmark.
-
-Pass `--release-validation` to require the requested dataset sizes, balanced routing labels, role and collection coverage, and separation from the existing development and regression queries. This command checks the dataset structure. Independent label review is still required.
-
-Use `python phase3_readiness.py --dock-only --output data/phase3-dock.json` for the collection-aware development sweep. Run `python phase3_ollama.py` to compare first-token latency and verified completion for the local 8B and 4B models on synthetic evidence.
-
 Set `SEARCH_BGE_SHADOW=true` on a test instance to compare a sampled, authorized query against the calibrated checkpoint. Shadow logging records comparison counts and health, and the production response still comes from MiniLM. Set the flag to `false` and restart to disable the shadow worker.
 
 Set `SEARCH_API_IDENTITIES_FILE` to enable authenticated API mode for a trusted application. The file contains a JSON array of entries with `subject`, `role`, and `tokenSha256`. Generate a random credential using `secrets.token_urlsafe(32)`, store its SHA-256 digest as a lowercase hex string in the registry, and keep the credential in your application's secret store. Your application's server sends it as an `Authorization: Bearer ...` header on both API requests. The role comes from the registry. The server denies role overrides and binds receipts to the issuing credential. Remove an entry to revoke access. Update the registry via atomic file replacement.
 
 Authenticated mode serves the two search endpoints and disables demo pages and sample writes. Keep it on loopback behind your trusted application. Your application remains responsible for end-user sign-in and issuing or mapping credentials. Keep the registry out of version control.
 
-Use `python phase3_readiness.py --latency-only --output data/phase3-encoder-latency.json` for fresh versus warmed encoder measurements on a prebuilt index. Use `python phase3_ollama.py --controlled --think-off --output data/phase3-ollama-controlled.json` for model-weight unload and warm-up comparisons from local synthetic evidence.
-
-### Phase 4 release evidence
-
-- `python phase4_validate.py --prepare-review` exports the starter cases with pending review status, provenance, and the configured synthetic authorization scope.
-- `python phase4_validate.py` writes the fail-closed release decision and exits with status 2 when promotion is blocked. Candidate dataset paths can be passed with `--retrieval` and `--routing`.
-- `python phase4_validate.py --diagnose` captures scoped scores and rejection reasons for the employee onboarding query. `--rollback` exercises shadow restart and receipt invalidation on a temporary authenticated service.
-- `python phase4_generation.py` runs the labeled synthetic generation pilot. `python phase4_load.py` measures mixed authenticated HTTP retrieval with shadow enabled and disabled.
-- `python phase4_validate.py --final-report` writes the evidence manifest and outstanding release blockers.
-
-### Phase 5 calibration and independent review
-
-- Run `python phase5_calibration.py` to compare development-only intermediate verification policies for moderate-confidence BGE candidates. It uses the frozen checkpoint, a locally cached cross-encoder, and temporary indexes. The earlier starter holdout is reported separately from development.
-- Run `python phase5_review.py --export-drafts` to export the starter review packets. Provide independently reviewed packets with `--retrieval` and `--routing`. A review entry needs an independent reviewer, the label author in provenance, an explicit status, and an ISO timestamp with a time zone. The tool flags repeated wording and near-duplicates and freezes only review-complete datasets.
-- Run `python phase5_load.py` for two authenticated local retrieval trials per concurrency level with shadow on and off. The report includes shadow drop counts, latency, throughput, CPU, and sampled memory. It does not use Ollama or external identity services.
-
-### Phase 6 evaluation and reliability
-
-- Run `python phase6_review.py` to export pending retrieval, routing, and generation drafts. The manifest fingerprints prior development and regression files and marks identical-query authorization contrasts.
-- Run `python phase5_calibration.py --selective` for the frozen, unconditional, and selective reranking comparison on development and regression cases.
-- Run `python phase5_load.py --stages` to capture request-stage timing distributions in the isolated HTTP load matrix. Worker dispatch timing begins when the server accepts a request.
-- See [the staging identity plan](PHASE6_STAGING.md) for the authorization, identity, and rollback checks needed before staging can be verified.
+## Verification
 
 Run retrieval evaluations with `python evals.py`. They use real MiniLM and pgvector with an isolated PostgreSQL database. Install test dependencies with `python -m pip install ".[test]"`, then run `python -m unittest discover -s tests -v`. The guardrail tests simulate provider output and require no API key.
+
+Local experiments, review datasets, and staging notes can be kept in the Git-ignored `experiments/` directory.
