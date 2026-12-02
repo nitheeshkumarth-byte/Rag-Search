@@ -2,6 +2,8 @@
 
 This module indexes workplace records in PostgreSQL with pgvector. It resolves exact identifiers and structured counts directly, and combines keyword matching with vector similarity for free-text searches. Role policy scopes records before retrieval. Optional local Ollama answers verify citations against authorized excerpts.
 
+When an agentic search needs a second pass, Ollama can rewrite the question into workplace search terms. Set `SEARCH_ENABLE_HYDE=true` to also have that same planner call generate a hypothetical passage. The retry uses the rewrite for keyword matching and embeds the hypothetical passage for vector matching. The original question is answered using authorized records, and exact lookups and structured queries continue to use their direct routes.
+
 ## Run locally
 
 ```powershell

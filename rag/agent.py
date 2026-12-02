@@ -1,11 +1,12 @@
 """Run at most one model-directed retry against the authorized workplace index."""
 
 import json
+import os
 from time import monotonic
 
 from .chat import chat_allowed, chat_result
 from .generate import generate_answer, ollama_json
-from .guardrails import INSTRUCTION, guard_workplace_query, ground_answer, insufficient_result, prepare_excerpts, redact
+from .guardrails import INSTRUCTION, NO_EVIDENCE, guard_workplace_query, ground_answer, insufficient_result, prepare_excerpts, redact
 from .query import normalize, plan_query
 
 
@@ -39,9 +40,18 @@ def next_action(query, excerpts, timeout, allow_chat):
     payload = {"query": query, "excerpts": {} if allow_chat else excerpts, "allow_general_chat": allow_chat}
     schema = PLAN_SCHEMA if allow_chat else {**PLAN_SCHEMA, "properties": {
         **PLAN_SCHEMA["properties"], "action": {"enum": ["refine", "stop"]}}}
-    raw = ollama_json(CHAT_PROMPT if allow_chat else PLAN_PROMPT, payload, schema, timeout=timeout,
-                      max_tokens=400 if allow_chat else 120)
+    prompt = CHAT_PROMPT if allow_chat else PLAN_PROMPT
+    use_hyde = os.getenv("SEARCH_ENABLE_HYDE", "false").strip().lower() == "true"
+    if use_hyde:
+        prompt += (" For refine, also write a short hypothetical workplace record relevant to the original question. "
+                   "Use generic domain language and no invented names, identifiers, dates or outcomes. "
+                   "Put it in passage. For stop or chat, use an empty passage.")
+        schema = {**schema, "required": [*schema["required"], "passage"],
+                  "properties": {**schema["properties"], "passage": {"type": "string", "maxLength": 500}}}
+    raw = ollama_json(prompt, payload, schema, timeout=timeout,
+                      max_tokens=400 if allow_chat else 240 if use_hyde else 120)
     proposal = json.loads(raw)
+    passage = proposal.pop("passage", None) if use_hyde and isinstance(proposal, dict) else None
     if not isinstance(proposal, dict) or set(proposal) != {"action", "query", "reply"}:
         return "stop", None
     if proposal["action"] == "chat" and allow_chat and proposal["query"] == "":
@@ -53,24 +63,27 @@ def next_action(query, excerpts, timeout, allow_chat):
     refined = proposal["query"]
     if not isinstance(refined, str) or not 1 <= len(refined.strip()) <= 300 or not safe_search_text(refined):
         return "stop", None
+    if isinstance(passage, str) and 1 <= len(passage.strip()) <= 500 and safe_search_text(passage):
+        return "refine", (refined.strip(), passage.strip())
     if normalize(refined) == normalize(query):
         return "stop", None
     return "refine", refined.strip()
 
 
 def scoped_retry(search, scope, original, refined, *, limit, collections, record_date, candidate_keys):
+    rewritten, passage = refined if isinstance(refined, tuple) else (refined, None)
     today = search.now().date()
     if original.collection:
         if collections is not None and original.collection not in collections:
             return None
         collections = [original.collection]
-    proposed = plan_query(refined, today)
+    proposed = plan_query(rewritten, today)
     if proposed.intent != "hybrid" or proposed.filters or (
         proposed.collection is not None and collections is not None and proposed.collection not in collections
     ):
         return None
-    return search.search(refined, scope, limit=limit, collections=collections, record_date=record_date,
-                         candidate_keys=candidate_keys, for_evidence=True)
+    return search.search(rewritten, scope, limit=limit, collections=collections, record_date=record_date,
+                         candidate_keys=candidate_keys, for_evidence=True, semantic_query=passage)
 
 
 def agent_search(search, scope, initial, query, *, limit, collections, record_date, candidate_keys):

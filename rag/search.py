@@ -132,6 +132,8 @@ def serialize(collection, row, projection, now):
     title = next((str(safe_fields[name]).strip() for name in ("title", "name", "passType", "type")
                   if safe_fields.get(name)), f"{spec.label} {record_id}")
     attrs = {"date": day, "status": normalize(status)}
+    if collection == "auditLogs" and "eventType" in projection:
+        attrs["eventType"] = normalize(row.get("eventType", ""))
     if collection == "employeeLeaves" and {"employeeId", "end"} <= projection and attrs["status"] in {"approved", "completed", "taken"}:
         employee_id = row.get("employeeId")
         end = calendar_date(row.get("end"), now)
@@ -139,6 +141,8 @@ def serialize(collection, row, projection, now):
             attrs["completedLeaveEmployee"] = employee_id.strip()
     if collection == "serviceTickets":
         attrs["ticketPending"] = str(int(attrs["status"] in PENDING_TICKET_STATUSES))
+        if "ticketType" in projection and isinstance(row.get("ticketType"), str):
+            attrs["ticketType"] = normalize(row["ticketType"])
         if "category" in safe_fields:
             category = normalize(safe_fields["category"])
             attrs["category"] = "it" if category in {"it", "i t", "it support", "information technology"} else category
@@ -174,6 +178,11 @@ def serialize(collection, row, projection, now):
         plate = "".join(words(row["vehicleNo"]))
         if plate and stamp is not None and stamp <= as_of:
             attrs.update(unloadingVehicle=plate, vehicleEntryDate=stamp.astimezone(as_of.tzinfo).date().isoformat())
+            if {"unloadingCompletedAt", "exitRecordedAt"} <= projection:
+                unloaded = recorded_timestamp(row.get("unloadingCompletedAt"), as_of)
+                exited = recorded_timestamp(row.get("exitRecordedAt"), as_of)
+                if unloaded is not None and exited is not None and stamp <= unloaded < exited <= as_of:
+                    attrs["vehicleUnloadExitDate"] = exited.astimezone(as_of.tzinfo).date().isoformat()
     if (collection == "gatePasses" and {"entryRecordedAt", "exitRecordedAt", "validUntil"} <= projection
             and "exitRecordedAt" in row):
         as_of = now if now.tzinfo else now.astimezone()
@@ -433,7 +442,7 @@ class WorkplaceSearch:
                             matches |= lookup[b, bf, str(value).strip().casefold()]
         return sorted(matches - set(anchors))
 
-    def _rank(self, query, documents, vector_refs, size, *, prefix=False, for_evidence=False, audit=None,
+    def _rank(self, query, documents, vector_refs, size, *, prefix=False, for_evidence=False, audit=None, semantic_query=None,
               verify_moderate=None):
         lexical_started = start()
         retrieval_query = query
@@ -488,7 +497,7 @@ class WorkplaceSearch:
                          rawSemantic=[])
         if eligible:
             embedding_started = start()
-            vector = self.embed([retrieval_query])
+            vector = self.embed([semantic_query or retrieval_query])
             finish("embedding", embedding_started)
             vector_started = start()
             try:
@@ -549,16 +558,18 @@ class WorkplaceSearch:
         return revision
 
     def search(self, query, scope, *, limit=10, collections=None, mode="auto", record_date=None, candidate_keys=None,
-               for_evidence=False):
+               for_evidence=False, semantic_query=None):
         lock_started = start()
         with self.lock:
             finish("search_lock_wait", lock_started)
             return self._search_transaction(query, scope, limit, collections, mode, record_date, candidate_keys,
-                                            for_evidence)
+                                            for_evidence, semantic_query)
 
-    def _search_transaction(self, query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence):
+    def _search_transaction(self, query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence,
+                            semantic_query=None):
         with self._transaction():
-            return self._search(query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence)
+            return self._search(query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence,
+                                semantic_query)
 
     def _reception_contacts(self, collections, scope):
         # The demo directory uses the reception module's site and row permissions.
@@ -635,7 +646,8 @@ class WorkplaceSearch:
         return {**response, "total": total, "results": rows, "explanation": explanation,
                 "message": f"{total} {noun} more than {threshold} completed leave requests in your search scope."}
 
-    def _search(self, query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence):
+    def _search(self, query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence,
+                semantic_query=None):
         if not isinstance(scope, Scope):
             raise PermissionError("Search requires a server-resolved scope")
         if not 1 <= len(query.strip()) <= 300 or not 1 <= limit <= 20 or mode not in {"auto", "suggest"}:
@@ -744,17 +756,24 @@ class WorkplaceSearch:
             return {**response, "total": total, "results": [] if scope.aggregate_only else [row.result() for row in waiting[:limit]],
                     "message": f"{total} {noun} recorded as waiting in the reception lounge.",
                     "explanation": "I used today’s lounge status updates for visitors your role can see."}
-        if mode == "auto" and plan.count_mode == "unloading_vehicles":
+        if mode == "auto" and plan.count_mode in {"unloading_vehicles", "unloading_vehicle_exits"}:
             event_date = dict(plan.filters).get("date")
+            counting_exits = plan.count_mode == "unloading_vehicle_exits"
+            date_field = "vehicleUnloadExitDate" if counting_exits else "vehicleEntryDate"
             vehicles = {}
             for record in documents.values():
                 if ((plate := record.attrs.get("unloadingVehicle")) is not None
-                        and (event_date is None or record.attrs["vehicleEntryDate"] == event_date)):
+                        and (day := record.attrs.get(date_field)) is not None
+                        and (event_date is None or day == event_date)):
                     vehicles.setdefault(plate, record)
             total = len(vehicles)
             noun = "vehicle" if total == 1 else "vehicles"
             rows = [] if scope.aggregate_only else [record.result() for record in list(vehicles.values())[:limit]]
             offer = {"missingData": plan.count_mode} if not vehicles and not event_date and not record_date and candidate_keys is None else {}
+            if counting_exits:
+                return {**response, **offer, "total": total, "results": rows,
+                        "message": f"{total} {noun} recorded exiting after unloading materials.",
+                        "explanation": "I counted distinct vehicle plates with a logged entry, unloading completion, and a later exit."}
             return {**response, **offer, "total": total, "results": rows,
                     "message": f"{total} {noun} recorded entering for unloading.",
                     "explanation": "I counted distinct vehicle plates on gate passes with a recorded unloading entry."}
@@ -800,7 +819,18 @@ class WorkplaceSearch:
                        if all(expected in record.attrs.get(field, ()) if field == "resolvedDate"
                               else record.attrs.get(field) == expected for field, expected in plan.filters)]
             total = len(matches)
-            if ("category", "it") in plan.filters and ("ticketPending", "1") in plan.filters:
+            if plan.intent == "count" and ("eventType", "entry qr issued") in plan.filters:
+                if plan.count_mode == "entry_passes_issued":
+                    noun = "pass" if total == 1 else "passes"
+                    response["message"] = f"I found {total} issued entry {noun} within your access and filters."
+                else:
+                    noun = "code" if total == 1 else "codes"
+                    response["message"] = f"I found {total} QR {noun} issued for entry within your access and filters."
+                response["explanation"] = "Each recorded entry pass issuance generates one QR code."
+            elif plan.intent == "count" and ("ticketType", "complaint") in plan.filters:
+                noun = "complaint" if total == 1 else "complaints"
+                response["message"] = f"I found {total} registered {noun} within your access and filters."
+            elif ("category", "it") in plan.filters and ("ticketPending", "1") in plan.filters:
                 noun = "ticket" if total == 1 else "tickets"
                 response["message"] = (f"I found {total} pending IT {noun} you can access." if total
                                        else "I couldn’t find any pending IT tickets within your role’s access and filters.")
@@ -827,7 +857,8 @@ class WorkplaceSearch:
             matches.sort(key=lambda record: record.attrs["date"], reverse=True)
             return {**response, "total": total, "results": [record.result() for record in matches[:limit]]}
         scores = self._rank(query, documents, snapshot["vectorRefs"] if snapshot else {},
-                            max(20, limit), prefix=mode == "suggest", for_evidence=for_evidence)
+                            max(20, limit), prefix=mode == "suggest", for_evidence=for_evidence,
+                            semantic_query=semantic_query)
         ranked = sorted(scores, key=lambda key: (-scores[key], key))
         if mode == "auto" and not ranked and not catalog:
             return insufficient_result(query)

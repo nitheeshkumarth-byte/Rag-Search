@@ -61,6 +61,16 @@ PERMIT_EXPIRY = re.compile(
     r"|with (?:an? )?expired (?:work )?permits?)\b"
 )
 COUNT_DATE_SUFFIX = r"(?: (?:on )?(?P<day>today|yesterday|\d{4} \d{2} \d{2}))?$"
+ENTRY_QR_ISSUANCES = re.compile(
+    r"^(?=.*\b(?:entry|visitor)\b)(?:how many|count(?: of)?|number of|total) (?:entry |visitor )?qr(?: codes?)?"
+    r"(?: (?:were|was|have been))? (?:generated|issued|created)(?: for (?:visitor )?entry)?"
+    + COUNT_DATE_SUFFIX
+)
+ENTRY_PASS_ISSUANCES = re.compile(
+    r"^(?:how many|count(?: of)?|number of|total) (?:visitor )?entry passes?"
+    r"(?: (?:were|was|have been))? (?:issued|generated|created)"
+    + COUNT_DATE_SUFFIX
+)
 VISITOR_MOVEMENTS = re.compile(
     r"^(?:how many|count(?: of)?|total) (?:(?:visitors|visits) )?"
     r"(?:entered|came in|checked in|entries)(?: visitors)? "
@@ -71,6 +81,12 @@ VISITOR_MOVEMENTS = re.compile(
 UNLOADING_VEHICLES = re.compile(
     r"^(?:how many|count(?: of)?|total) (?:vehicles? (?:that )?)?(?:entered|came in|checked in|went in(?:to)?) "
     r"(?:for unloading|to unload|(?:(?:in(?:to)?|at) )?(?:the )?unloading (?:area|zone|bay))"
+    + COUNT_DATE_SUFFIX
+)
+UNLOADING_VEHICLE_EXITS = re.compile(
+    r"^(?:how many|count(?: of)?|total) vehicles?(?: that)?(?: has| have| had| did)? "
+    r"(?:exited|exit|left|leave|checked out)(?: the (?:site|gate))? "
+    r"after (?:unloading(?: (?:the )?materials?)?|(?:the )?materials? (?:were )?unloaded)"
     + COUNT_DATE_SUFFIX
 )
 EXPIRED_GATE_PASS_EXITS = re.compile(
@@ -110,7 +126,9 @@ def plan_query(query, today):
         threshold = leave["threshold"]
         return Plan("count" if leave["count"] else "leave_threshold", "employeeLeaves",
                     leave_threshold=int(threshold) if threshold.isdecimal() else LEAVE_NUMBERS[threshold])
-    if movement := (VISITOR_MOVEMENTS.fullmatch(text) or UNLOADING_VEHICLES.fullmatch(text)
+    if movement := (ENTRY_QR_ISSUANCES.fullmatch(text) or ENTRY_PASS_ISSUANCES.fullmatch(text)
+                    or VISITOR_MOVEMENTS.fullmatch(text) or UNLOADING_VEHICLES.fullmatch(text)
+                    or UNLOADING_VEHICLE_EXITS.fullmatch(text)
                     or EXPIRED_GATE_PASS_EXITS.fullmatch(text) or GUARDS_ON_DUTY.fullmatch(text)):
         day = movement["day"]
         if day == "today":
@@ -120,8 +138,13 @@ def plan_query(query, today):
         else:
             event_date = date.fromisoformat(day.replace(" ", "-")) if day else None
         filters = (("date", event_date.isoformat()),) if event_date else ()
+        if movement.re in {ENTRY_QR_ISSUANCES, ENTRY_PASS_ISSUANCES}:
+            subject = "entry_passes_issued" if movement.re is ENTRY_PASS_ISSUANCES else "entry_qr_issued"
+            return Plan("count", "auditLogs", (*filters, ("eventType", "entry qr issued")), count_mode=subject)
         if movement.re is UNLOADING_VEHICLES:
             return Plan("count", "gatePasses", filters, count_mode="unloading_vehicles")
+        if movement.re is UNLOADING_VEHICLE_EXITS:
+            return Plan("count", "gatePasses", filters, count_mode="unloading_vehicle_exits")
         if movement.re is EXPIRED_GATE_PASS_EXITS:
             return Plan("count", "gatePasses", filters, count_mode="expired_gate_pass_exits")
         if movement.re is GUARDS_ON_DUTY:
@@ -152,7 +175,8 @@ def plan_query(query, today):
     open_it = it_tickets and text.startswith("open ")
     if collection and not open_it and re.match(navigation, text):
         return Plan("navigation", collection)
-    if collection and any(text == alias and key == collection for alias, key in ALIASES):
+    complaint = collection == "serviceTickets" and re.search(r"\bcomplaints?\b", text)
+    if collection and not complaint and any(text == alias and key == collection for alias, key in ALIASES):
         return Plan("collection_search", collection)
     lounge_presence = collection in {None, "visitors"} and not text.startswith("why ") and LOUNGE_PRESENCE.search(text)
     if lounge_presence:
@@ -165,6 +189,8 @@ def plan_query(query, today):
         filters.append(("noExitAfterPermitExpiry", "1"))
     if it_tickets:
         filters.append(("category", "it"))
+    if complaint:
+        filters.append(("ticketType", "complaint"))
     for phrase_text, status in STATUS_PHRASES.items():
         if f" {phrase_text} " in phrase:
             if collection == "couriers" and status == "pending":
@@ -221,6 +247,8 @@ def plan_query(query, today):
             remainder = level[1].sub(" ", remainder)
         if assignment:
             remainder = ASSIGNED.sub(" ", remainder)
+        if collection == "serviceTickets":
+            remainder = re.sub(r"\b(?:registered|logged|filed)\b", " ", remainder)
         if reception_registration:
             remainder = RECEPTION_REGISTRATION.sub(" ", remainder)
         if missing_permit_entry:
@@ -237,7 +265,7 @@ def plan_query(query, today):
             if collection is None:
                 return Plan("hybrid", None, tuple(filters))
             raise ValueError("Counts support collection, status, date, reception registration, ticket assignment and resolution, "
-                             "visitor entries and exits, unloading vehicle entries, confirmed entries without work permits, "
+                             "visitor entries and exits, unloading vehicle entries and exits, confirmed entries without work permits, "
                              "overstay, and status grouping.")
         return Plan("count", collection, tuple(filters), " by status " in phrase)
     if re.match(r"^(?:summ[ae]rr?i[sz]e|summary of)\b", text):

@@ -5,7 +5,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from .collection_samples import collection_samples
+from .collection_samples import access_workflow_samples, automation_samples, collection_samples, module_samples, operations_samples
 from .config import Settings
 from .ifms_samples import register_samples
 from .postgres import open_store
@@ -52,7 +52,8 @@ def add_schema_samples(collections, schema):
 def initialize_site_sample(search, schema):
     sample = site_sample(schema["models"])
     sample["visitors"].extend(lounge_visitors(search.now()))
-    for examples in (perspective_records(), security_records(schema["models"]), collection_samples(), register_samples()):
+    for examples in (perspective_records(), security_records(schema["models"]), collection_samples(), register_samples(),
+                     module_samples(), automation_samples(), access_workflow_samples(), operations_samples()):
         for name, rows in examples.items():
             sample.setdefault(name, []).extend({"workplaceId": "demo", "siteId": "main", **row} for row in rows)
     collections = search.load_records()
@@ -97,8 +98,9 @@ def initialize_demo_schema(search, load_records):
     stored = catalog.get(include=["documents"])
     current = dict(zip(stored["ids"], stored["documents"], strict=True))
     search.initialize(lambda: add_schema_samples(load_records(), schema))
-    if current != encoded:
-        search.replace_records(add_schema_samples(search.load_records(), schema))
+    records = search.load_records()
+    if current != encoded or schema["models"].keys() - records.keys():
+        search.replace_records(add_schema_samples(records, schema))
     initialize_site_sample(search, schema)
     if current == encoded:
         return

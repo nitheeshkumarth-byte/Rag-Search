@@ -40,7 +40,7 @@ COLLECTIONS = {
     "patrolAlerts": Collection("Patrol alerts", ("patrol alert",), ("type", "routeId", "checkpointName", "severity"), ("timestamp",)),
     "sosAlerts": Collection("SOS alerts", ("sos alert",), ("reason", "location", "severity"), ("timestamp",)),
     "shiftHandovers": Collection("Shift handovers", ("shift handover",), ("shift",), ("timestamp",)),
-    "serviceTickets": Collection("Service tickets", ("service ticket", "tickets", "ticket"),
+    "serviceTickets": Collection("Service tickets", ("service ticket", "tickets", "ticket", "complaint", "complaints"),
                                  ("title", "faultDescription", "location", "priority", "assetName", "assetId", "category", "vendor"), ("created",)),
     "customRoles": Collection("Custom roles", ("custom role", "role permissions"), ("name",)),
     "notifications": Collection("Notifications", ("notification",), ("message", "type"), ("time",)),
@@ -49,11 +49,12 @@ COLLECTIONS = {
 
 WORKPLACE_COLLECTIONS = frozenset(COLLECTIONS)
 FILTER_ONLY_FIELDS = {
-    "gatePasses": frozenset({"entryPurpose", "entryRecordedAt", "exitRecordedAt", "validUntil"}),
+    "auditLogs": frozenset({"eventType"}),
+    "gatePasses": frozenset({"entryPurpose", "entryRecordedAt", "unloadingCompletedAt", "exitRecordedAt", "validUntil"}),
     "employeeLeaves": frozenset({"employeeId", "end"}),
     "incidents": frozenset({"entryOutcome", "workPermitStatus", "entryRecordedAt", "exitRecordedAt",
                             "permitExpiresAt", "personName"}),
-    "serviceTickets": frozenset({"assignedAt", "lifecycleHistory"}),
+    "serviceTickets": frozenset({"assignedAt", "lifecycleHistory", "ticketType"}),
     "shiftHandovers": frozenset({"onDutyGuards", "dutyEndsAt"}),
     "visitors": frozenset({"registrationPoint", "entryRecordedAt", "exitRecordedAt", "loungeStatus", "loungeUpdatedAt"}),
 }

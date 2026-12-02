@@ -1,4 +1,5 @@
 import json
+import os
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -371,6 +372,75 @@ class WorkplaceSearchTest(unittest.TestCase):
 
         self.update_state(repeat_vehicle)
         self.assertEqual(self.search.search(query, admin, limit=1)["total"], 2)
+
+    def test_unloading_vehicle_exit_count_requires_completion_and_exit(self):
+        from rag.site_sample import site_sample
+
+        sample = site_sample(load_workplace_schema()["models"])["gatePasses"]
+        self.update_state(lambda state: state["collections"]["gatePasses"].extend(sample))
+        query = "how many vehicles has exited after unloading the materials"
+        admin = DEMO_ROLES["super-admin"][1]
+        result = self.search.search(query, admin)
+        self.assertEqual(result["total"], 2)
+        self.assertEqual({row["id"] for row in result["results"]}, {"GP-UNLOAD-901", "GP-UNLOAD-902"})
+        self.assertEqual(self.search.search(f"{query} yesterday", admin)["total"], 2)
+        self.assertEqual(self.search.search(f"{query} today", admin)["total"], 0)
+        guard = self.search.search(query, DEMO_ROLES["security-guard"][1])
+        self.assertEqual([row["id"] for row in guard["results"]], ["GP-UNLOAD-901"])
+        management = self.search.search(query, DEMO_ROLES["management"][1])
+        self.assertEqual((management["total"], management["results"]), (2, []))
+
+    def test_automation_audit_samples_are_searchable_and_tenant_scoped(self):
+        initialize_demo_schema(self.search, lambda: demo_records(self.now.date()))
+        initialize_demo_schema(self.search, lambda: self.fail("Existing seed should be reused"))
+        admin = DEMO_ROLES["super-admin"][1]
+        rows = [row for row in self.search.load_records()["auditLogs"] if row["id"].startswith("AUD-AUTO-")]
+        self.assertEqual(len(rows), 20)
+        offline = self.search.search("Dynamic QR code signature verified offline", admin)
+        self.assertIn("AUD-AUTO-002", {row["id"] for row in offline["results"]})
+        self.assertEqual(self.search.search("AUD-AUTO-002", admin)["results"][0]["id"], "AUD-AUTO-002")
+        self.assertEqual(self.search.search("AUD-AUTO-OTHER-001", admin)["results"], [])
+        denied = self.search.search("AUD-AUTO-002", DEMO_ROLES["receptionist"][1])
+        self.assertEqual(denied["results"], [])
+        issuance = self.search.search("how many qr were generated for entry", admin)
+        self.assertEqual((issuance["intent"], issuance["total"]), ("count", 5))
+        self.assertEqual({row["id"] for row in issuance["results"]},
+                         {"AUD-FLOW-002", "AUD-FLOW-006", "AUD-QR-ISSUED-001", "AUD-QR-ISSUED-002", "AUD-QR-ISSUED-003"})
+        passes = self.search.search("how many entry passes were issued", admin, limit=1)
+        self.assertEqual((passes["intent"], passes["total"]), ("count", issuance["total"]))
+        self.assertIn("5 issued entry passes", passes["message"])
+        self.assertEqual(passes["results"], issuance["results"][:1])
+        dated = self.search.search("How many entry QR codes were issued yesterday?", admin)
+        self.assertEqual(dated["total"], 2)
+        self.assertEqual(self.search.search("How many entry passes were issued yesterday?", admin)["total"], 2)
+        denied_count = self.search.search("How many entry QR codes were issued?", DEMO_ROLES["receptionist"][1])
+        self.assertEqual(denied_count["intent"], "access_limited")
+        linked = self.search.search("Materials linked to GP-FLOW-003", admin)
+        self.assertEqual([row["id"] for row in linked["results"]], ["MAT-FLOW-001"])
+        for record_id in ("VIS-FLOW-001", "VIS-FLOW-002", "CTR-FLOW-001", "WP-FLOW-001"):
+            self.assertEqual(self.search.search(record_id, admin)["results"][0]["id"], record_id)
+        for record_id in ("CR-OPS-001", "ROOM-OPS-001", "FP-OPS-001", "SOS-OPS-001", "AST-OPS-002", "AUD-OPS-011"):
+            self.assertEqual(self.search.search(record_id, admin)["results"][0]["id"], record_id)
+        ticket = self.search.search("Service tickets linked to AST-OPS-001", admin)
+        self.assertEqual([row["id"] for row in ticket["results"]], ["ST-OPS-001"])
+        ocr = self.search.search("Courier OCR scanning matched parcel", admin)
+        self.assertIn("AUD-OPS-001", {row["id"] for row in ocr["results"]})
+
+    def test_registered_complaint_count_uses_seeded_tickets_and_role_scope(self):
+        initialize_demo_schema(self.search, lambda: demo_records(self.now.date()))
+        query = "how many the complaints registered"
+        admin = DEMO_ROLES["super-admin"][1]
+        result = self.search.search(query, admin, limit=1)
+        self.assertEqual((result["intent"], result["total"], len(result["results"])), ("count", 2, 1))
+        self.assertIn("2 registered complaints", result["message"])
+        dated = self.search.search("How many complaints were logged on 2026-11-26?", admin)
+        self.assertEqual([row["id"] for row in dated["results"]], ["ST-MODULE-002"])
+        technician = self.search.search(query, DEMO_ROLES["technician"][1])
+        self.assertEqual([row["id"] for row in technician["results"]], ["ST-MODULE-001"])
+        management = self.search.search(query, DEMO_ROLES["management"][1])
+        self.assertEqual((management["total"], management["results"]), (2, []))
+        denied = self.search.search(query, DEMO_ROLES["receptionist"][1])
+        self.assertEqual(denied["intent"], "access_limited")
 
     def test_guards_on_duty_requires_a_roster(self):
         for query in ("how many gaurds on duty", "How many security guards are on duty now?"):
@@ -1039,6 +1109,8 @@ class WorkplaceSearchTest(unittest.TestCase):
         handler.session_id = Mock(return_value="demo-owner")
         query = "Which company employs Alex Morgan?"
         refined = "Alex Morgan Tata Steel"
+        passage = "A visitor record lists the visitor's employer and company affiliation."
+        proposal = {"action": "refine", "query": refined, "reply": "", "passage": passage}
         answer = json.dumps({"evidence": [{"id": "visitors:VIS-101", "quote": "Company: Tata Steel"}]})
         search = self.search.search
 
@@ -1047,8 +1119,9 @@ class WorkplaceSearchTest(unittest.TestCase):
                 return insufficient_result(text)
             return {**search("VIS-101", scope, **options), "intent": "hybrid", "total": None}
 
-        with (patch.object(self.search, "search", side_effect=first_pass_misses) as lookup,
-              patch("rag.agent.ollama_json", return_value=json.dumps({"action": "refine", "query": refined, "reply": ""})) as planner,
+        with (patch.dict(os.environ, {"SEARCH_ENABLE_HYDE": "true"}),
+              patch.object(self.search, "search", side_effect=first_pass_misses) as lookup,
+              patch("rag.agent.ollama_json", return_value=json.dumps(proposal)) as planner,
               patch("rag.agent.generate_answer", return_value=answer) as verify):
             handler.post_input(query, {"role": "receptionist", "conversation_id": None,
                                        "filters": {"collections": ["visitors"], "date": "2026-11-27"}})
@@ -1067,6 +1140,7 @@ class WorkplaceSearchTest(unittest.TestCase):
             first, second = lookup.call_args_list
             self.assertIs(first.args[1], second.args[1])
             self.assertEqual(second.args[0], refined)
+            self.assertEqual(second.kwargs["semantic_query"], passage)
             self.assertEqual(second.kwargs["record_date"], "2026-11-27")
             self.assertEqual(second.kwargs["collections"], ["visitors"])
             self.assertTrue(second.kwargs["for_evidence"])

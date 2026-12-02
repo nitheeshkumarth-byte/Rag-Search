@@ -8,6 +8,7 @@ SAMPLE_TYPES = {
     "expired_gate_pass_exits": ("gatePasses", "Create an expired sample gate pass with a logged entry and no exit."),
     "lounge_presence": ("visitors", "Create a sample visitor marked as waiting in the reception lounge."),
     "unloading_vehicles": ("gatePasses", "Create a sample vehicle entry recorded for unloading."),
+    "unloading_vehicle_exits": ("gatePasses", "Create a sample vehicle that exited after unloading."),
 }
 DEMO_WRITERS = frozenset({"site-admin", "super-admin"})
 
@@ -27,10 +28,13 @@ def create_sample(search, scope, kind, request_id):
         row = {"id": f"VIS-SAMPLE-{suffix}", "name": "Sample lounge visitor", "status": "checked-in",
                "visitDate": day, "registrationPoint": "reception", "entryRecordedAt": stamp,
                "exitRecordedAt": None, "loungeStatus": "waiting", "loungeUpdatedAt": stamp}
-    elif kind == "unloading_vehicles":
+    elif kind in {"unloading_vehicles", "unloading_vehicle_exits"}:
         row = {"id": f"GP-SAMPLE-{suffix}", "name": "Sample unloading vehicle", "type": "Vehicle pass",
                "status": "approved", "date": day, "vehicleNo": f"SAMPLE {suffix}", "materialTransit": True,
                "entryPurpose": "unloading", "entryRecordedAt": stamp}
+        if kind == "unloading_vehicle_exits":
+            row.update(status="completed", entryRecordedAt=(as_of - timedelta(hours=1)).isoformat(),
+                       unloadingCompletedAt=(as_of - timedelta(minutes=15)).isoformat(), exitRecordedAt=stamp)
     else:
         row = {"id": f"GP-SAMPLE-{suffix}", "name": "Sample expired gate pass", "type": "Vehicle pass",
                "status": "expired", "date": day, "entryRecordedAt": (as_of - timedelta(hours=2)).isoformat(),

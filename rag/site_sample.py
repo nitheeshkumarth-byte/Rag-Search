@@ -484,8 +484,27 @@ def site_sample(models):
             dict(id="ATT-SITE-901", employeeId=EMPLOYEE, date=WORK_DATE, status="present"),
         ],
     }
-    return {
+    sample = {
         name: [{**deepcopy(models[name]["sample"]), **fields, "workplaceId": "demo", "siteId": "main"}
                for fields in rows]
         for name, rows in overrides.items()
     }
+    unloading_passes = [
+        dict(id="GP-UNLOAD-901", name="North Gate cable tray delivery", type="Vehicle pass",
+             vehicleNo="DEMO UNLOAD 901", postId="north-gate", materialTransit=True, status="completed",
+             date=WORK_DATE, entryPurpose="unloading", entryRecordedAt=at("08:00"),
+             unloadingCompletedAt=at("08:40"), exitRecordedAt=at("08:55")),
+        dict(id="GP-UNLOAD-902", name="South Gate pipe fittings delivery", type="Vehicle pass",
+             vehicleNo="DEMO UNLOAD 902", postId="south-gate", materialTransit=True, status="completed",
+             date=WORK_DATE, entryPurpose="unloading", entryRecordedAt=at("09:15"),
+             unloadingCompletedAt=at("10:00"), exitRecordedAt=at("10:20")),
+        dict(id="GP-UNLOAD-903", name="North Gate pallet delivery awaiting exit", type="Vehicle pass",
+             vehicleNo="DEMO UNLOAD 903", postId="north-gate", materialTransit=True, status="approved",
+             date=WORK_DATE, entryPurpose="unloading", entryRecordedAt=at("10:20"),
+             unloadingCompletedAt=at("11:05"), exitRecordedAt=None),
+        dict(id="GP-UNLOAD-904", name="North Gate delivery with no unloading confirmation", type="Vehicle pass",
+             vehicleNo="DEMO UNLOAD 904", postId="north-gate", materialTransit=True, status="completed",
+             date=WORK_DATE, entryPurpose="unloading", entryRecordedAt=at("11:00"), exitRecordedAt=at("11:35")),
+    ]
+    sample["gatePasses"].extend({"workplaceId": "demo", "siteId": "main", **row} for row in unloading_passes)
+    return sample
