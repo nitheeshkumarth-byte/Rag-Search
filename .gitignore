@@ -6,7 +6,6 @@
 # Runtime data and logs
 .venv/
 /data/
-*.chroma/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm

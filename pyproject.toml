@@ -13,9 +13,12 @@ dynamic = ["dependencies"]
 [project.scripts]
 workplace-search = "api:main"
 
+[project.optional-dependencies]
+test = ["httpx==0.29.0"]
+
 [tool.setuptools]
 packages = ["rag"]
-py-modules = ["api"]
+py-modules = ["api", "fastapi_app"]
 include-package-data = false
 
 [tool.setuptools.dynamic]

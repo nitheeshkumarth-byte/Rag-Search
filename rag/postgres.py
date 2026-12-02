@@ -90,10 +90,7 @@ class PostgresStore:
             finally:
                 del self.connections.current
 
-    def get_or_create_collection(self, name, *, embedding_function=None, configuration=None):
-        return PostgresCollection(self, name, is_vector=configuration is not None)
-
-    def get_collection(self, name, *, embedding_function=None):
+    def get_collection(self, name):
         return PostgresCollection(self, name, is_vector=name.endswith("-chunks"))
 
 
@@ -106,7 +103,9 @@ class PostgresCollection:
 
     def get(self, *, ids=None, include=()):
         documents = "documents" in include
-        columns = sql.SQL("id, document") if documents else sql.SQL("id")
+        metadata = self.is_vector and "metadatas" in include
+        selected = ["id"] + (["document"] if documents else []) + (["metadata"] if metadata else [])
+        columns = sql.SQL(", ").join(map(sql.Identifier, selected))
         criterion = sql.SQL(" AND id = ANY(%s)") if ids is not None else sql.SQL("")
         params = (self.namespace, list(ids)) if ids is not None else (self.namespace,)
         with self.store.transaction() as conn:
@@ -116,9 +115,11 @@ class PostgresCollection:
         if documents:
             result["documents"] = [row[1] if self.is_vector else json.dumps(row[1], ensure_ascii=False, sort_keys=True)
                                    for row in rows]
+        if metadata:
+            result["metadatas"] = [row[-1] for row in rows]
         return result
 
-    def upsert(self, *, ids, documents, embeddings, metadatas=None):
+    def upsert(self, *, ids, documents, embeddings=None, metadatas=None):
         with self.store.transaction(write=True) as conn, conn.cursor() as cursor:
             if self.is_vector:
                 cursor.executemany("""

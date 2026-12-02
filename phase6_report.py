@@ -13,7 +13,6 @@ def main():
     names = {
         "reviewDrafts": "phase6-review-manifest.json",
         "selectiveReranking": "phase6-selective-reranking.json",
-        "chromaConcurrency": "phase6-chroma-concurrency.json",
         "firstStageProfile": "phase6-stage-profile.json",
         "drainedStageProfile": "phase6-stage-profile-drained.json",
         "localSuperAdminValidation": "phase6-super-admin-identity.json",

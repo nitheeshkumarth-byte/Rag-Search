@@ -2,6 +2,8 @@
 
 Workplace Global Search is a Python backend with two HTTP endpoints for exact identifiers, hybrid keyword and semantic search, filters, counts, and linked records. It includes a synthetic Workplace Operations demo.
 
+The module runs on FastAPI. See the [module integration guide](MODULE_API.md) for request examples and configuration. The local service exposes interactive API docs at [`/docs`](http://127.0.0.1:8775/docs), ReDoc at [`/redoc`](http://127.0.0.1:8775/redoc), and the schema at [`/openapi.json`](http://127.0.0.1:8775/openapi.json).
+
 ## Install the package
 
 The Python package is `workplace-rag-search` and its CLI is `workplace-search`. Install it from this checkout or from a built wheel.
@@ -41,7 +43,7 @@ The API loads `.env` from the working directory. Process environment variables o
 
 ### How search works
 
-1. On first startup, PostgreSQL imports the saved record snapshot from `data/workplace.chroma/` if present, or imports the older `data/demo.sqlite3` snapshot. A fresh installation seeds the synthetic fixture. The service recomputes embeddings with the existing MiniLM model. Later restarts reuse PostgreSQL data.
+1. On first startup, the service imports `data/demo.sqlite3` if that older snapshot is present. A fresh installation seeds the synthetic fixture. MiniLM runs directly through ONNX Runtime, and later restarts reuse the PostgreSQL snapshot and embeddings.
 2. PostgreSQL stores snapshots and schema dictionaries as JSONB in `rag_documents`. `rag_chunks` holds context text and `vector(384)` embeddings. `rag_workplace_records` exposes individual records for database inspection. The model cache lives in `data/models/`.
 3. Each request applies collection and row permissions. Exact IDs, dates, counts, and relationships use the authorized snapshot. Keyword ranking runs in memory with BM25. Semantic retrieval uses exact pgvector cosine distance over eligible chunk IDs.
 4. `POST /api/input` completes the search and creates a short-lived receipt. `GET /api/output` returns the result from the same running service. Restarting the service clears outstanding receipts.
@@ -300,15 +302,13 @@ Use `python phase3_readiness.py --latency-only --output data/phase3-encoder-late
 
 - Run `python phase5_calibration.py` to compare development-only intermediate verification policies for moderate-confidence BGE candidates. It uses the frozen checkpoint, a locally cached cross-encoder, and temporary indexes. The earlier starter holdout is reported separately from development.
 - Run `python phase5_review.py --export-drafts` to export the starter review packets. Provide independently reviewed packets with `--retrieval` and `--routing`. A review entry needs an independent reviewer, the label author in provenance, an explicit status, and an ISO timestamp with a time zone. The tool flags repeated wording and near-duplicates and freezes only review-complete datasets.
-- Run `python phase5_chroma.py` to reproduce the legacy Chroma stale-ID race with concurrent synthetic reads and writes, then repeat with a shared lock. Serving pgvector follows its existing transaction path.
 - Run `python phase5_load.py` for two authenticated local retrieval trials per concurrency level with shadow on and off. The report includes shadow drop counts, latency, throughput, CPU, and sampled memory. It does not use Ollama or external identity services.
 
 ### Phase 6 evaluation and reliability
 
 - Run `python phase6_review.py` to export pending retrieval, routing, and generation drafts. The manifest fingerprints prior development and regression files and marks identical-query authorization contrasts.
 - Run `python phase5_calibration.py --selective` for the frozen, unconditional, and selective reranking comparison on development and regression cases.
-- Run `python phase5_chroma.py` to compare uncoordinated and locked legacy reads, test whether identical lock keys coordinate separate processes, and check readers held on an immutable namespace.
 - Run `python phase5_load.py --stages` to capture request-stage timing distributions in the isolated HTTP load matrix. Worker dispatch timing begins when the server accepts a request.
 - See [the staging identity plan](PHASE6_STAGING.md) for the authorization, identity, and rollback checks needed before staging can be verified.
 
-Run retrieval evaluations with `.\.venv\Scripts\python.exe evals.py`. They use real MiniLM and pgvector with an isolated PostgreSQL database. Run the guardrail and search tests with `.\.venv\Scripts\python.exe -m unittest discover -s tests -v`. The guardrail tests simulate provider output and require no API key.
+Run retrieval evaluations with `python evals.py`. They use real MiniLM and pgvector with an isolated PostgreSQL database. Install test dependencies with `python -m pip install ".[test]"`, then run `python -m unittest discover -s tests -v`. The guardrail tests simulate provider output and require no API key.

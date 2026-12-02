@@ -1,2 +1,3 @@
 include .env.example
 include evals.py
+include MODULE_API.md

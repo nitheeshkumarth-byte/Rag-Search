@@ -6,19 +6,18 @@ from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-import chromadb
-from chromadb.errors import InternalError
-
-from api import Handler, OUTPUT_TTL, SearchServer, summarize_results
+from api import Handler, OUTPUT_TTL, SearchRuntime, SearchServer, summarize_results
 from rag.conversation import ConversationStore, Turn, resolve_followup
 from rag.demo import demo_records
 from rag.guardrails import ground_answer, insufficient_result, prepare_excerpts
 from rag.identity import ApiIdentities
 from rag.roles import ROLES_FILE, load_roles
 from rag.migrate import read_legacy_records
+from rag.postgres import open_store
 from rag.schema_registry import COLLECTIONS, STATUS_FIELDS, WORKPLACE_COLLECTIONS
 from rag.search import Scope, WorkplaceSearch
 from rag.workplace_schema import RELATIONSHIP_COLLECTION, SCHEMA_COLLECTION, initialize_demo_schema, load_workplace_schema
@@ -43,14 +42,21 @@ class TestEmbedding:
         self.batches.append(texts)
         if self.fail:
             raise RuntimeError("Embedding failed")
-        return [[int("steel" in text.lower()), int("latch" in text.lower()), 0.1] for text in texts]
+        return [[int("steel" in text.lower()), int("latch" in text.lower()), 0.1] + [0.0] * 381 for text in texts]
 
 
 class WorkplaceSearchTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = cls.enterClassContext(TemporaryDirectory())
+        cls.database = cls.enterClassContext(open_store(
+            SimpleNamespace(database_url=None, data_directory=Path(temp))
+        ))
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name) / "workplace.chroma"
+        self.path = Path(temp.name) / "workplace"
         self.now = datetime(2026, 11, 27, 10, tzinfo=timezone.utc)
         self.embed = TestEmbedding()
         self.search = self.make_search(demo_catalog=True)
@@ -58,7 +64,8 @@ class WorkplaceSearchTest(unittest.TestCase):
 
     def make_search(self, **options):
         return WorkplaceSearch(self.path, workplace_field="workplaceId", workplace_id="demo",
-                               embedder=self.embed, now=lambda: self.now, vector_client=chromadb.EphemeralClient(), **options)
+                               embedder=self.embed, now=lambda: self.now, database_client=self.database,
+                               embedding_revision=str(self.path), **options)
 
     def update_state(self, edit):
         state = {"collections": self.search.load_records()}
@@ -71,31 +78,52 @@ class WorkplaceSearchTest(unittest.TestCase):
     def ids(self, query, **kwargs):
         return [row["id"] for row in self.result(query, **kwargs)["results"]]
 
-    def test_chroma_lookup_failure_retries_once_with_the_same_scope(self):
-        sibling = self.make_search(demo_catalog=True)
-        self.assertIs(self.search.lock, sibling.lock)
-        attempted = []
+    def test_fastapi_receipts_and_documentation(self):
+        from api import app as uvicorn_app
+        from fastapi.testclient import TestClient
+        from fastapi_app import app, create_app
 
-        def fail_once(**options):
-            attempted.append(set(options["ids"]))
-            if len(attempted) == 1:
-                raise InternalError("Error finding id")
-            return {"ids": [[]], "distances": [[]]}
+        self.assertIs(uvicorn_app, app)
+        runtime = SearchRuntime(8775, self.search, False, role_config=DEMO_CONFIG)
+        runtime.ready.set()
+        app = create_app(runtime=runtime)
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+            self.assertEqual(set(client.get("/openapi.json").json()["paths"]), {"/api/input", "/api/output"})
+            self.assertIn("Swagger UI", client.get("/docs").text)
+            self.assertEqual(client.get("/redoc").status_code, 200)
+            self.assertEqual(client.get("/search").status_code, 200)
+            self.assertEqual(client.post("/api/input", json={"query": ""}).status_code, 400)
+            self.assertEqual(client.post("/api/input", json={"query": "x" * 4097}).status_code, 400)
+            posted = client.post("/api/input", json={"query": "GP-1024", "answer": False})
+            self.assertEqual(posted.status_code, 201)
+            result = client.get(posted.json()["output"])
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual([row["id"] for row in result.json()["results"]], ["GP-1024"])
 
-        with (patch.object(self.search.vectors, "query", side_effect=fail_once),
-              self.assertLogs("rag.search", level="WARNING") as diagnostics):
-            self.assertIn("VIS-101", self.ids("Tata Steel"))
-        self.assertEqual(len(attempted), 2)
-        self.assertEqual(attempted[0], attempted[1])
-        secret_ids = next(ref["ids"] for key, ref in self.search._snapshot()["vectorRefs"].items() if "VIS-104" in key)
-        self.assertTrue(attempted[0].isdisjoint(secret_ids))
-        self.assertIn("present=", diagnostics.output[0])
+    def test_fastapi_stream_keeps_the_same_receipt_scope(self):
+        from fastapi.testclient import TestClient
+        from fastapi_app import create_app
 
-        with (patch.object(self.search.vectors, "query", side_effect=InternalError("Error finding id")) as query,
-              self.assertLogs("rag.search", level="WARNING")):
-            with self.assertRaises(InternalError):
-                self.ids("Tata Steel")
-        self.assertEqual(query.call_count, 2)
+        runtime = SearchRuntime(8775, self.search, True, role_config=DEMO_CONFIG)
+        runtime.ready.set()
+        app = create_app(runtime=runtime)
+        base_url = "http://127.0.0.1:8775"
+        answer = json.dumps({"evidence": [{"id": "visitors:VIS-101", "quote": "Company: Tata Steel"}]})
+        with TestClient(app, base_url=base_url) as client, patch("api.generate_answer", return_value=answer) as model:
+            receipt = client.post("/api/input", json={
+                "query": "What company is Alex Morgan from?", "role": "receptionist", "answer": "stream",
+            }).json()
+            with TestClient(app, base_url=base_url) as stranger:
+                self.assertEqual(stranger.get(receipt["overview"]).status_code, 404)
+            self.assertEqual(client.get(receipt["output"]).status_code, 200)
+            model.assert_not_called()
+            with client.stream("GET", receipt["overview"]) as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("text/event-stream", response.headers["content-type"])
+                messages = response.read().decode()
+            self.assertIn("event: pending", messages)
+            self.assertIn("event: overview", messages)
+            self.assertIn('"answerStatus": "grounded"', messages)
 
     def test_moderate_candidate_verification_cannot_add_an_out_of_scope_key(self):
         snapshot = self.search._snapshot()
@@ -173,7 +201,7 @@ class WorkplaceSearchTest(unittest.TestCase):
                 expected.add(STATUS_FIELDS[key])
             self.assertLessEqual(expected, record_fields, key)
 
-    def test_documented_schema_and_samples_are_saved_in_chroma(self):
+    def test_documented_schema_and_samples_are_saved_in_postgres(self):
         def field_values(item, parts):
             if not parts:
                 return [item]
@@ -188,7 +216,7 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.search.replace_records({name: rows for name, rows in before.items() if name != "employees"})
         initialize_demo_schema(self.search, lambda: self.fail("existing records should be kept"))
         models = load_workplace_schema()["models"]
-        catalog = self.search.client.get_collection(SCHEMA_COLLECTION, embedding_function=None)
+        catalog = self.search.client.get_collection(SCHEMA_COLLECTION)
         documents = catalog.get(include=["documents"])
         self.assertEqual(set(documents["ids"]), set(models))
         types = {str: "string", list: "array", dict: "object", bool: "boolean",
@@ -207,7 +235,7 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertIn("sample@example.invalid", saved["visitors"][0]["email"])
         self.assertEqual(self.ids("sample@example.invalid", mode="suggest"), [])
         self.assertFalse(self.search.projection.keys() - WORKPLACE_COLLECTIONS)
-        dictionary = self.search.client.get_collection(RELATIONSHIP_COLLECTION, embedding_function=None)
+        dictionary = self.search.client.get_collection(RELATIONSHIP_COLLECTION)
         joins = json.loads(dictionary.get(ids=["join-keys"], include=["documents"])["documents"][0])
         self.assertEqual(len(joins["relationships"]), 14)
         for name, record_ids in joins["sample"]["records"].items():
@@ -463,7 +491,7 @@ class WorkplaceSearchTest(unittest.TestCase):
             self.search.search("Tata Steel", None)
 
     def test_verified_field_projection(self):
-        self.path = self.path.with_name("restricted-index.chroma")
+        self.path = self.path.with_name("restricted-index")
         restricted = self.make_search(projection={"visitors": {"company"}})
         restricted.replace_records(self.search.load_records())
         result = restricted.search("VIS-101", DEMO_SCOPE)["results"][0]
@@ -486,7 +514,7 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertNotIn("WP-105", self.result("WP-104")["results"][0]["description"])
 
     def test_documented_route_and_incident_timezone(self):
-        self.path = self.path.with_name("schema-route.chroma")
+        self.path = self.path.with_name("schema-route")
         self.now = datetime(2026, 11, 27, 1, tzinfo=timezone(timedelta(hours=5, minutes=30)))
         self.update_state(lambda state: state["collections"]["incidents"][0].update(time="2026-11-26T20:00:00Z"))
         search = self.make_search(projection={"gatePasses": {"vehicleNo"},
@@ -635,7 +663,7 @@ class WorkplaceSearchTest(unittest.TestCase):
             db.execute("CREATE TABLE state (id INTEGER PRIMARY KEY, data TEXT)")
             db.execute("INSERT INTO state VALUES (1, ?)", (json.dumps({"collections": records}),))
         original = legacy.read_bytes()
-        self.path = self.path.with_name("migration.chroma")
+        self.path = self.path.with_name("migration")
         search = self.make_search(demo_catalog=True)
         search.initialize(lambda: read_legacy_records(legacy))
         self.assertEqual(search.load_records(), records)

@@ -1,7 +1,7 @@
-"""Serve the two-endpoint Workplace Global Search demo."""
+"""Workplace Global Search request logic and command-line entry point."""
 
 import argparse
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import date, timedelta
 from functools import partial
 from html import escape
@@ -148,14 +148,14 @@ def ticket_answer_points(records):
     return points
 
 
-class SearchServer(ThreadingHTTPServer):
+class SearchRuntime:
     def __init__(self, port, search, ollama_enabled, *, bind_host="127.0.0.1", role_config=None, shadow=None,
                  identities=None):
         if identities is not None and bind_host != "127.0.0.1":
             raise ValueError("Authenticated API mode must listen on loopback behind the trusted application.")
         if role_config is None:
             role_config = load_roles()
-        super().__init__((bind_host, port), Handler)
+        self.server_port = port
         self.search = search
         self.identities = identities
         self.demo_writes = identities is None and search.demo_catalog and bind_host == "127.0.0.1"
@@ -191,7 +191,15 @@ class SearchServer(ThreadingHTTPServer):
                 return None
             return entry[1:]
 
-class Handler(BaseHTTPRequestHandler):
+class SearchServer(SearchRuntime, ThreadingHTTPServer):
+    """Compatibility server used by legacy local test runners."""
+
+    def __init__(self, port, search, ollama_enabled, *, bind_host="127.0.0.1", **options):
+        SearchRuntime.__init__(self, port, search, ollama_enabled, bind_host=bind_host, **options)
+        ThreadingHTTPServer.__init__(self, (bind_host, port), Handler)
+
+
+class SearchRequest:
     def send_json(self, status, payload):
         started = start()
         body = json.dumps(payload).encode()
@@ -214,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     def local_request(self):
-        port = self.server.server_port
+        port = self.listener_port
         host = self.headers.get("Host")
         origin = self.headers.get("Origin")
         return host in {f"127.0.0.1:{port}", f"localhost:{port}"} and (
@@ -290,7 +298,15 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
             if not 1 <= length <= 4096 or self.headers.get_content_type() != "application/json":
                 raise ValueError
-            payload = json.loads(self.rfile.read(length))
+            body = self.rfile.read(length)
+        except ValueError:
+            self.send_json(400, {"error": "Enter a search query from 1 to 300 characters."})
+            return
+        self.submit_body(body)
+
+    def submit_body(self, body):
+        try:
+            payload = json.loads(body)
             if isinstance(payload, dict) and payload.get("action") == "create_demo_data":
                 self.post_sample(payload)
                 return
@@ -332,8 +348,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, {"recordId": record_id})
 
     @property
+    def listener_port(self):
+        return self.server.server_port
+
+    @property
     def cookie_name(self):
-        return f"search_session_{self.server.server_port}"
+        return f"search_session_{self.listener_port}"
 
     def session_id(self):
         if (identity := getattr(self, "identity", None)) is not None:
@@ -380,43 +400,43 @@ class Handler(BaseHTTPRequestHandler):
                 return
             streaming = params.get("overview") == ["stream"]
             if streaming:
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-store, no-transform")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("X-Accel-Buffering", "no")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.close_connection = True
-                if not self.overview_event("pending", {"requestId": ids[0]}):
-                    return
-            try:
-                overview = overview_query() if callable(overview_query) else self.generate_overview(result, overview_query)
-            except ValueError:
-                overview = {"answerStatus": "unavailable", "sources": []}
-            try:
-                current = self.server.search.scope_revision(self.server.roles[role][1])
-                if identity is not None and self.server.identities.resolve(self.headers.get("Authorization", "")) != identity:
-                    current = None
-            except Exception:
-                if streaming:
-                    self.overview_event("unavailable", {"answerStatus": "unavailable"})
-                else:
-                    self.send_json(503, {"error": "Search scope could not be verified."})
-                return
-            if current != revision:
-                if streaming:
-                    self.overview_event("unavailable", {"answerStatus": "unavailable"})
-                else:
-                    self.send_json(404, {"error": "Search output is unavailable or expired."})
-                return
-            response = {"requestId": ids[0], **overview}
-            if streaming:
-                self.overview_event("overview", response)
+                self.send_overview_stream(ids[0], partial(
+                    self.resolve_overview, result, overview_query, ids[0], role, revision, identity))
             else:
-                self.send_json(200, response)
+                self.send_json(*self.resolve_overview(result, overview_query, ids[0], role, revision, identity))
             return
         self.send_json(200, {"requestId": ids[0], **result})
+
+    def resolve_overview(self, result, overview_query, request_id, role, revision, identity):
+        try:
+            overview = overview_query() if callable(overview_query) else self.generate_overview(result, overview_query)
+        except ValueError:
+            overview = {"answerStatus": "unavailable", "sources": []}
+        try:
+            current = self.server.search.scope_revision(self.server.roles[role][1])
+            if identity is not None and self.server.identities.resolve(self.headers.get("Authorization", "")) != identity:
+                current = None
+        except Exception:
+            return 503, {"error": "Search scope could not be verified."}
+        if current != revision:
+            return 404, {"error": "Search output is unavailable or expired."}
+        return 200, {"requestId": request_id, **overview}
+
+    def send_overview_stream(self, request_id, resolve):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store, no-transform")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        if self.overview_event("pending", {"requestId": request_id}):
+            status, response = resolve()
+            if status == 200:
+                self.overview_event("overview", response)
+            else:
+                self.overview_event("unavailable", {"answerStatus": "unavailable"})
 
     def overview_event(self, name, payload):
         try:
@@ -632,55 +652,66 @@ class Handler(BaseHTTPRequestHandler):
         return {**result, **Handler.generate_overview(result, effective_query or result["query"])}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, help="Override SEARCH_PORT")
-    args = parser.parse_args()
-    try:
-        settings = Settings.from_environment(port=args.port)
-        role_config = load_roles(settings.roles_file or ROLES_FILE)
-        identities = ApiIdentities(settings.identities_file, role_config.roles) if settings.identities_file else None
-    except (OSError, ValueError) as error:
-        parser.error(str(error))
+class Handler(SearchRequest, BaseHTTPRequestHandler):
+    pass
 
+
+@contextmanager
+def open_runtime(settings):
+    role_config = load_roles(settings.roles_file or ROLES_FILE)
+    identities = ApiIdentities(settings.identities_file, role_config.roles) if settings.identities_file else None
     settings.data_directory.mkdir(parents=True, exist_ok=True)
     embedder = MiniLM(settings.data_directory / "models")
 
     def initial_records():
-        legacy_chroma = settings.data_directory / "workplace.chroma"
-        if (legacy_chroma / "chroma.sqlite3").is_file():
-            legacy = WorkplaceSearch(legacy_chroma, workplace_field="workplaceId", workplace_id="demo",
-                                     embedder=embedder, demo_catalog=True)
-            records = legacy.load_records()
-            if records:
-                return records
         legacy_sqlite = settings.data_directory / "demo.sqlite3"
         return read_legacy_records(legacy_sqlite) if legacy_sqlite.exists() else demo_records()
 
+    with open_store(settings) as database:
+        search = WorkplaceSearch(settings.data_directory / "postgres", workplace_field="workplaceId",
+                                 workplace_id="demo", embedder=embedder, demo_catalog=True,
+                                 database_client=database)
+        initialize_demo_schema(search, initial_records)
+        initialize_ifms_demo(database, search.load_records())
+        shadow = None
+        if os.environ.get("SEARCH_BGE_SHADOW", "false").lower() == "true":
+            logging.basicConfig(level=logging.WARNING)
+            logging.getLogger("rag.shadow").setLevel(logging.INFO)
+            shadow = ShadowSearch(search, settings.data_directory / "full-encoder-experiment-model",
+                                  settings.data_directory / "full-encoder-calibration.json")
+        runtime = SearchRuntime(settings.port, search, settings.ollama_enabled, bind_host=settings.bind_host,
+                                role_config=role_config, shadow=shadow, identities=identities)
+        runtime.ready.set()
+        if settings.ollama_enabled and os.environ.get("OLLAMA_WARM_UP", "false").lower() == "true":
+            Thread(target=warm_ollama, daemon=True, name="ollama-warmup").start()
+        try:
+            yield runtime
+        finally:
+            if shadow is not None:
+                with shadow.slot:
+                    pass
+
+
+def __getattr__(name):
+    if name == "app":
+        from fastapi_app import app
+
+        return app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def main():
+    import uvicorn
+    from fastapi_app import create_app
+
+    parser = argparse.ArgumentParser(description="Serve Workplace Global Search with FastAPI.")
+    parser.add_argument("--port", type=int, help="Override SEARCH_PORT")
+    args = parser.parse_args()
     try:
-        with open_store(settings) as database:
-            search = WorkplaceSearch(settings.data_directory / "postgres", workplace_field="workplaceId",
-                                     workplace_id="demo", embedder=embedder, demo_catalog=True,
-                                     database_client=database)
-            initialize_demo_schema(search, initial_records)
-            initialize_ifms_demo(database, search.load_records())
-            shadow = None
-            if os.environ.get("SEARCH_BGE_SHADOW", "false").lower() == "true":
-                logging.basicConfig(level=logging.WARNING)
-                logging.getLogger("rag.shadow").setLevel(logging.INFO)
-                shadow = ShadowSearch(search, settings.data_directory / "full-encoder-experiment-model",
-                                      settings.data_directory / "full-encoder-calibration.json")
-            with SearchServer(settings.port, search, settings.ollama_enabled, bind_host=settings.bind_host,
-                              role_config=role_config, shadow=shadow, identities=identities) as server:
-                server.ready.set()
-                if settings.ollama_enabled and os.environ.get("OLLAMA_WARM_UP", "false").lower() == "true":
-                    Thread(target=warm_ollama, daemon=True, name="ollama-warmup").start()
-                print(f"Workplace Global Search API listening on http://{settings.bind_host}:{server.server_port} (pgvector)", flush=True)
-                server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        settings = Settings.from_environment(port=args.port)
     except ValueError as error:
         parser.error(str(error))
+    uvicorn.run(create_app(settings), host=settings.bind_host, port=settings.port, proxy_headers=False)
 
 
 if __name__ == "__main__":

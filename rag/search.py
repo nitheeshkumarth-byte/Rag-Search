@@ -1,7 +1,6 @@
 """Workplace ingestion and permission-scoped hybrid retrieval."""
 
 from collections import Counter, defaultdict
-from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from difflib import get_close_matches
@@ -9,18 +8,12 @@ from hashlib import sha256
 from math import log1p
 from pathlib import Path
 import json
-import logging
 import re
-from threading import Lock, RLock
+from threading import RLock
 from typing import Callable
-from weakref import WeakValueDictionary
-
-import chromadb
-from chromadb.errors import InternalError
-from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
-from tokenizers import Tokenizer
 
 from .guardrails import guard_workplace_query, insufficient_result, redact
+from .minilm import MiniLM
 from .query import ALIASES, PENDING_TICKET_STATUSES, Plan, normalize, plan_query, words
 from .schema_registry import (COLLECTIONS, DEMO_GUIDES, FILTER_ONLY_FIELDS, IDENTIFIERS, MODULE_ROUTES,
                               RELATIONSHIPS, STATUS_FIELDS, WORKPLACE_COLLECTIONS)
@@ -33,9 +26,6 @@ NESTED_LINKS = {"checkpointsList": "tagCode", "conflictsDetected": "conflictPerm
 RECORD_ID = re.compile(r"(?<!\w)[\w]+(?:[-/][\w]+)+(?!\w)")
 RECEPTION_SAMPLE_IDS = frozenset(row["id"] for row in sample_users() if row["roleId"] == "receptionist")
 PEOPLE_QUERY = re.compile(r"\b(?:meet|find|contact|speak (?:to|with)|talk (?:to|with)|who is|where is|look up)\b")
-LOGGER = logging.getLogger(__name__)
-CHROMA_LOCKS = WeakValueDictionary()
-CHROMA_LOCKS_GUARD = Lock()
 SEARCH_FILLER = frozenset(
     "a about all an and any are as at be can could did do does for from give had has have he her here him his how "
     "i in information is it me my of on or our please record records she show some something tell than that the "
@@ -238,36 +228,13 @@ def serialize(collection, row, projection, now):
     return Document(key, collection, record_id, redact(title), description, status, attrs, identifiers, links)
 
 
-class MiniLM:
-    def __init__(self, model_directory):
-        self.model = ONNXMiniLM_L6_V2(preferred_providers=["CPUExecutionProvider"])
-        self.model.DOWNLOAD_PATH = model_directory / self.model.MODEL_NAME
-        self.tokenizer = None
-        self.lock = Lock()
-
-    def __call__(self, texts):
-        with self.lock:
-            return self.model(texts)
-
-    def chunks(self, text):
-        with self.lock:
-            if self.tokenizer is None:
-                self.model(["Initialize tokenizer"])
-                self.tokenizer = Tokenizer.from_str(self.model.tokenizer.to_str())
-                self.tokenizer.no_truncation()
-                self.tokenizer.no_padding()
-            offsets = self.tokenizer.encode(text, add_special_tokens=False).offsets
-        return [text[offsets[start][0]: offsets[min(start + 239, len(offsets) - 1)][1]]
-                for start in range(0, len(offsets), 240)] or [text]
-
-
 class WorkplaceSearch:
     vector_distance_limit = VECTOR_DISTANCE_LIMIT
     strong_vector_distance = STRONG_VECTOR_DISTANCE
 
     def __init__(self, path: Path, *, workplace_field, workplace_id, embedder,
-                 projection=None, now=lambda: datetime.now().astimezone(), demo_catalog=False, vector_client=None,
-                 database_client=None, embedding_revision=None):
+                 database_client, projection=None, now=lambda: datetime.now().astimezone(), demo_catalog=False,
+                 embedding_revision=None):
         if not workplace_field or not workplace_id:
             raise ValueError("An explicit workplace scope is required")
         self.path = path
@@ -289,7 +256,6 @@ class WorkplaceSearch:
             self.projection = {key: frozenset(fields) for key, fields in projection.items()}
             if any(key not in allowed or not fields <= allowed[key] for key, fields in self.projection.items()):
                 raise ValueError("Unsupported collection or field in search projection")
-        namespace = str(path.resolve()) if vector_client is not None else None
         index_fields = {key: sorted(fields) for key, fields in self.projection.items()}
         if projection is None and demo_catalog:
             # Reuse the existing demo snapshot when introducing optional fields.
@@ -305,31 +271,20 @@ class WorkplaceSearch:
             index_fields["gatePasses"].remove("validUntil")
             index_fields["shiftHandovers"].remove("onDutyGuards")
             index_fields["shiftHandovers"].remove("dutyEndsAt")
-        identity = json.dumps([namespace, workplace_field, workplace_id, index_fields], sort_keys=True)
+        identity = json.dumps([None, workplace_field, workplace_id, index_fields], sort_keys=True)
         if embedding_revision is not None:
             identity = json.dumps([identity, embedding_revision])
         name = "workplace-" + sha256(identity.encode()).hexdigest()[:32]
-        if database_client is not None and vector_client is not None:
-            raise ValueError("Choose one search store")
-        client = database_client if database_client is not None else vector_client
-        if client is None:
-            client = chromadb.PersistentClient(path=str(path))
-        self.client = client
-        self.database_client = database_client
-        if database_client is None:
-            lock_key = (str(path.resolve()), name)
-            with CHROMA_LOCKS_GUARD:
-                self.lock = CHROMA_LOCKS.setdefault(lock_key, self.lock)
-        self.records = client.get_or_create_collection(name + "-records", embedding_function=None)
-        self.vectors = client.get_or_create_collection(name + "-chunks", embedding_function=None,
-                                                        configuration={"hnsw": {"space": "cosine"}})
+        self.client = self.database_client = database_client
+        self.records = database_client.get_collection(name + "-records")
+        self.vectors = database_client.get_collection(name + "-chunks")
 
     def _snapshot(self):
         documents = self.records.get(ids=["current"], include=["documents"])["documents"]
         return json.loads(documents[0]) if documents else None
 
     def _transaction(self, *, write=False):
-        return self.database_client.transaction(write=write) if self.database_client is not None else nullcontext()
+        return self.database_client.transaction(write=write)
 
     def _documents(self, collections, scope=None):
         documents = {}
@@ -416,8 +371,7 @@ class WorkplaceSearch:
         if previous is None or collections != previous["collections"] or refs != old_refs or staged:
             snapshot = {"collections": collections, "vectorRefs": refs,
                         "lastSync": self.now().astimezone(timezone.utc).isoformat()}
-            # Chroma requires an embedding even for this document, which is fetched only by ID.
-            self.records.upsert(ids=["current"], documents=[json.dumps(snapshot, ensure_ascii=False)], embeddings=[[1.0]])
+            self.records.upsert(ids=["current"], documents=[json.dumps(snapshot, ensure_ascii=False)])
         active = {vector_id for ref in refs.values() for vector_id in ref["ids"]}
         obsolete = sorted(available - active)
         for start in range(0, len(obsolete), 256):
@@ -540,17 +494,6 @@ class WorkplaceSearch:
             try:
                 results = self.vectors.query(ids=list(eligible), query_embeddings=vector,
                                              n_results=min(len(eligible), size * 4), include=["distances"])
-            except InternalError as error:
-                if self.database_client is None and "Error finding id" in str(error):
-                    present = None
-                    try:
-                        present = len(self.vectors.get(ids=list(eligible), include=[])["ids"])
-                    except InternalError:
-                        pass
-                    LOGGER.warning("Chroma vector lookup failed collection=%s candidates=%d present=%s types=%s error=%s",
-                                   self.vectors.name, len(eligible), present,
-                                   sorted({record.collection for record in documents.values()}), type(error).__name__)
-                raise
             finally:
                 finish("vector", vector_started)
             best = {}
@@ -615,12 +558,7 @@ class WorkplaceSearch:
 
     def _search_transaction(self, query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence):
         with self._transaction():
-            try:
-                return self._search(query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence)
-            except InternalError as error:
-                if self.database_client is not None or "Error finding id" not in str(error):
-                    raise
-                return self._search(query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence)
+            return self._search(query, scope, limit, collections, mode, record_date, candidate_keys, for_evidence)
 
     def _reception_contacts(self, collections, scope):
         # The demo directory uses the reception module's site and row permissions.

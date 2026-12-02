@@ -74,7 +74,7 @@ def initialize_site_sample(search, schema):
     if changed or added_incidents:
         search.replace_records(collections)
 
-    catalog = search.client.get_or_create_collection(RELATIONSHIP_COLLECTION, embedding_function=None)
+    catalog = search.client.get_collection(RELATIONSHIP_COLLECTION)
     document = json.dumps({
         "source": "Workplace Project Schema.html and its site.pdf printout",
         "relationships": schema["relationships"],
@@ -86,14 +86,14 @@ def initialize_site_sample(search, schema):
         },
     }, ensure_ascii=False, sort_keys=True)
     if catalog.get(ids=["join-keys"], include=["documents"])["documents"] != [document]:
-        catalog.upsert(ids=["join-keys"], documents=[document], embeddings=[[1.0]])
+        catalog.upsert(ids=["join-keys"], documents=[document])
 
 
 def initialize_demo_schema(search, load_records):
     schema = load_workplace_schema()
     encoded = {name: json.dumps({"source": schema["source"], **model}, ensure_ascii=False, sort_keys=True)
                for name, model in schema["models"].items()}
-    catalog = search.client.get_or_create_collection(SCHEMA_COLLECTION, embedding_function=None)
+    catalog = search.client.get_collection(SCHEMA_COLLECTION)
     stored = catalog.get(include=["documents"])
     current = dict(zip(stored["ids"], stored["documents"], strict=True))
     search.initialize(lambda: add_schema_samples(load_records(), schema))
@@ -104,8 +104,7 @@ def initialize_demo_schema(search, load_records):
         return
     changed = [name for name, document in encoded.items() if current.get(name) != document]
     if changed:
-        catalog.upsert(ids=changed, documents=[encoded[name] for name in changed],
-                       embeddings=[[1.0] for _ in changed])
+        catalog.upsert(ids=changed, documents=[encoded[name] for name in changed])
     obsolete = sorted(current.keys() - encoded.keys())
     if obsolete:
         catalog.delete(ids=obsolete)
@@ -121,7 +120,7 @@ def main():
         settings = Settings.from_environment()
         with open_store(settings) as client:
             collection = RELATIONSHIP_COLLECTION if args.relationships else SCHEMA_COLLECTION
-            catalog = client.get_collection(collection, embedding_function=None)
+            catalog = client.get_collection(collection)
             record_id = "join-keys" if args.relationships else args.model
             if not record_id:
                 for name in sorted(catalog.get(include=[])["ids"]):
