@@ -20,25 +20,35 @@
     </form>
     <section class="output answer-surface" aria-label="Search results" hidden>
       <p id="status" role="status"></p>
-      <section id="answer-panel" aria-labelledby="answer-title" hidden>
-        <div class="answer-heading">
-          <h2 id="answer-title">Answer</h2>
-          <p id="source-count" hidden></p>
-        </div>
-        <p id="answer-text" aria-live="polite"></p>
-        <ul id="answer-points" hidden></ul>
-        <p id="answer-explanation" hidden><strong>Why this result</strong><span id="explanation-text"></span></p>
-        <p id="matched-collections" hidden></p>
-        <div id="sample-creation" hidden><p id="sample-description"></p><button id="create-sample" type="button" hidden>Create sample data</button></div>
-      </section>
-      <section id="pinned-panel" class="answer-records" aria-labelledby="pinned-title" hidden>
-        <h3 id="pinned-title">Pinned sources</h3>
-        <ul id="pinned-sources" class="record-list"></ul>
-      </section>
-      <section id="matching-panel" class="answer-records" aria-labelledby="matching-title" hidden>
-        <h3 id="matching-title">Matching records</h3>
-        <ul id="results" class="record-list"></ul>
-      </section>
+      <section id="result-context" aria-label="Search context" hidden></section>
+      <div class="result-layout">
+        <section id="answer-panel" aria-labelledby="answer-title" hidden>
+          <div class="answer-heading">
+            <h2 id="answer-title">Answer</h2>
+            <p id="source-count" hidden></p>
+          </div>
+          <p id="result-query" hidden></p>
+          <p id="answer-text" aria-live="polite"></p>
+          <ul id="answer-points" hidden></ul>
+          <p id="answer-explanation" hidden><strong>Why this result</strong><span id="explanation-text"></span></p>
+          <p id="matched-collections" hidden></p>
+          <div id="sample-creation" hidden><p id="sample-description"></p><button id="create-sample" type="button" hidden>Create sample data</button></div>
+          <section id="graph-deliveries" class="answer-records" aria-labelledby="graph-deliveries-title" hidden>
+            <h3 id="graph-deliveries-title">Matching deliveries</h3>
+            <ul id="graph-delivery-list" class="record-list"></ul>
+          </section>
+        </section>
+        <aside id="record-sidebar" aria-label="Search sources and records" tabindex="0" hidden>
+          <section id="pinned-panel" class="answer-records" aria-labelledby="pinned-title" hidden>
+            <h3 id="pinned-title">Pinned sources</h3>
+            <ul id="pinned-sources" class="record-list"></ul>
+          </section>
+          <section id="matching-panel" class="answer-records" aria-labelledby="matching-title" hidden>
+            <h3 id="matching-title">Matching records</h3>
+            <ul id="results" class="record-list"></ul>
+          </section>
+        </aside>
+      </div>
     </section>
   </main>
 </body>

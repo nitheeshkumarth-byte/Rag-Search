@@ -229,6 +229,9 @@ def serialize(collection, row, projection, now):
     description = redact("\n".join(f"{field_label(name)}: {value}" for name, value in values.items() if value != ""))
     identifiers = (str(record_id), *(str(value) for name, value in fields.items() if name in IDENTIFIERS))
     links = {name: (value,) for name, value in {**fields, "id": record_id}.items() if value != ""}
+    if collection == "materials" and "assetId" in projection and isinstance(asset_id := row.get("assetId"), str):
+        if asset_id.strip():
+            links["assetId"] = (asset_id,)
     for name, child in NESTED_LINKS.items():
         entries = row.get(name) if name in projection else None
         if isinstance(entries, list):
@@ -271,6 +274,7 @@ class WorkplaceSearch:
             for collection in ("assets", "employees", "inventory"):
                 del index_fields[collection]
             index_fields["serviceTickets"].remove("assetId")
+            index_fields["materials"].remove("assetId")
             index_fields["employeeLeaves"].remove("employeeId")
             index_fields["employeeLeaves"].remove("end")
             index_fields["serviceTickets"].remove("lifecycleHistory")
@@ -425,22 +429,64 @@ class WorkplaceSearch:
                        if any(value.strip().casefold() in terms for value in record.identifiers)))
 
     @staticmethod
-    def _related(documents, anchors):
+    def _relationship_index(documents):
         lookup = defaultdict(set)
         for key, record in documents.items():
             for field, values in record.links.items():
                 for value in values:
                     lookup[record.collection, field, str(value).strip().casefold()].add(key)
+        return lookup
+
+    @staticmethod
+    def _related(documents, anchors, *, lookup=None, target_collection=None):
+        if lookup is None:
+            lookup = WorkplaceSearch._relationship_index(documents)
         matches = set()
         for anchor in anchors:
             record = documents[anchor]
             for edge in RELATIONSHIPS:
                 source, source_field, target, target_field = edge
                 for a, af, b, bf in (edge, (target, target_field, source, source_field)):
-                    if a == record.collection:
+                    if a == record.collection and target_collection in {None, b}:
                         for value in record.links.get(af, ()):
                             matches |= lookup[b, bf, str(value).strip().casefold()]
         return sorted(matches - set(anchors))
+
+    def _graph_search(self, query, plan, authorized, documents, vector_refs, limit, semantic_query):
+        vendors = plan.graph_subject == "delivery_vendors"
+        anchors = ([key for key, row in authorized.items()
+                    if row.collection == "serviceTickets" and row.attrs.get("ticketPending") == "1"]
+                   if vendors else self._exact(authorized, query, embedded=True))
+        lookup = self._relationship_index(authorized)
+        anchor_keys = set(anchors)
+        endpoints = anchors
+        for collection in (*plan.graph_via, plan.collection):
+            endpoints = [key for key in self._related(authorized, endpoints, lookup=lookup, target_collection=collection)
+                         if key not in anchor_keys]
+        matches = {key: documents[key] for key in endpoints if key in documents and key not in anchors}
+        if vendors:
+            matches = {key: row for key, row in matches.items()
+                       if row.attrs["status"] == "received" and any(normalize(value) == "inward"
+                                                                  for value in row.links.get("type", ()))}
+        scores = (self._rank(query, matches, vector_refs, max(20, limit), semantic_query=semantic_query)
+                  if len(matches) > 1 else {})
+        ranked = sorted(matches, key=lambda key: (-scores.get(key, 0), key))
+        result = {"query": query, "intent": "graph", "total": len(matches),
+                  "results": [matches[key].result() for key in ranked[:limit]],
+                  "explanation": f"I followed {len(plan.graph_via) + 1} recorded relationship steps using only records your role can view."}
+        if ranked:
+            intermediates = ranked[:limit]
+            for collection in reversed(plan.graph_via):
+                intermediates = [key for key in self._related(authorized, intermediates, lookup=lookup, target_collection=collection)
+                                 if key not in anchor_keys]
+            supporting = anchor_keys.intersection(self._related(authorized, intermediates, lookup=lookup))
+            result["related_records"] = [authorized[key].result() for key in sorted(supporting)[:limit]]
+        if vendors:
+            names = sorted({str(value) for key in ranked[:limit] for value in matches[key].links.get("vendor", ())
+                            if isinstance(value, str) and value.strip()})
+            if names:
+                result["message"] = "Vendors on the matching deliveries shown below include " + redact(", ".join(names)) + "."
+        return result
 
     def _rank(self, query, documents, vector_refs, size, *, prefix=False, for_evidence=False, audit=None, semantic_query=None,
               verify_moderate=None):
@@ -664,13 +710,15 @@ class WorkplaceSearch:
         collection_denied = mode == "auto" and (
             (plan.collection is not None and plan.collection not in available) or (bool(selected) and not selected & available)
             or (plan.leave_threshold is not None and "employees" not in available)
+            or not set(plan.graph_via) <= available
+            or (plan.graph_subject == "delivery_vendors" and "serviceTickets" not in available)
         )
         if not collection_denied and scope.aggregate_only and (mode != "auto" or plan.intent not in {"count", "summary"}):
             return {"query": query, "intent": "aggregate_only", "total": None, "results": [],
                     "message": "Management can run counts and summaries. Try “Count service tickets by status”."}
         structured = mode == "auto" and plan.intent in {"count", "filtered_search", "summary", "lounge_presence", "collection_search", "leave_threshold"}
         related_selection = plan.leave_threshold is not None and selected and "employees" in selected
-        if not collection_denied and structured and selected and plan.collection and plan.collection not in selected and not related_selection:
+        if not collection_denied and (structured or plan.intent == "graph") and selected and plan.collection and plan.collection not in selected and not related_selection:
             label = COLLECTIONS[plan.collection].label
             return {"query": query, "intent": "collection_conflict", "total": None, "results": [],
                     "message": f"Your query asks for {label.lower()}, and the Collection filter excludes them. "
@@ -708,6 +756,9 @@ class WorkplaceSearch:
         documents = {key: r for key, r in authorized.items() if (selected is None or r.collection in selected)
                      and (record_date is None or r.attrs["date"] == record_date)}
         response = {"query": query, "intent": plan.intent, "total": None, "results": []}
+        if plan.intent == "graph":
+            return self._graph_search(query, plan, authorized, documents, snapshot["vectorRefs"] if snapshot else {},
+                                      limit, semantic_query)
         if plan.leave_threshold is not None:
             return self._leave_history(response, authorized, plan.leave_threshold, limit, record_date, scope.aggregate_only)
 

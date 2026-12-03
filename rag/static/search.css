@@ -6,7 +6,7 @@ header { margin-bottom: 1.7rem; }
 h1 { font-size: clamp(2rem, 6vw, 3.7rem); letter-spacing: -.05em; margin: .15rem 0; line-height: 1.1; }
 form, .output { border: 1px solid; border-radius: 16px; padding: clamp(1rem, 3vw, 1.75rem); }
 .output { margin-top: 1rem; }
-.simple-search { max-width: 790px; }
+.simple-search { max-width: 930px; }
 .simple-search form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .6rem; padding: .45rem; }
 label { display: grid; gap: .35rem; font-weight: 650; }
 input, select, button { font: inherit; padding: .65rem .8rem; border: 1px solid; border-radius: 8px; }
@@ -35,6 +35,20 @@ h2, h3 { margin: 0; }
 
 .answer-surface #status { margin: 0 0 1rem; }
 .answer-surface #status:empty { margin: 0; }
+.simple-search .answer-surface { border: 0; padding: 0; }
+#result-context { margin-bottom: .85rem; padding: .75rem 1rem; border: 1px solid; border-radius: 8px; }
+.result-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; align-items: start; }
+.result-layout:has(#record-sidebar:not([hidden])) { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.simple-search #answer-panel, #record-sidebar { min-width: 0; border: 1px solid; border-radius: 8px; padding: 1rem; }
+#record-sidebar { max-height: min(66vh, 36rem); overflow: auto; }
+#record-sidebar .answer-records:first-child, #record-sidebar .answer-records[hidden] + .answer-records {
+  margin-top: 0; padding-top: 0; border-top: 0;
+}
+#result-query { margin: .8rem 0 0; overflow-wrap: anywhere; font-size: .86rem; }
+@media (max-width: 650px) {
+  .result-layout:has(#record-sidebar:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  #record-sidebar { max-height: none; }
+}
 .answer-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
 .answer-heading h2 { font: 650 .8rem/1.4 system-ui, sans-serif; letter-spacing: .05em; }
 #source-count { margin: 0; font-size: .78rem; }
@@ -54,6 +68,7 @@ h2, h3 { margin: 0; }
 .record-list h4 { margin: 0; font-size: .98rem; overflow-wrap: anywhere; }
 .record-list .record-meta { margin: .2rem 0 0; font-size: .78rem; overflow-wrap: anywhere; }
 .record-preview { margin: .5rem 0 0; line-height: 1.55; overflow-wrap: anywhere; }
+.full-record-description { margin: .65rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .record-list details { margin-top: .45rem; font-size: .8rem; }
 .record-list details p { margin: .5rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .answer-surface > details { margin-top: 1.3rem; border-top: 1px solid; padding-top: .75rem; font-size: .8rem; }

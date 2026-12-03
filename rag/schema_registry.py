@@ -51,6 +51,7 @@ WORKPLACE_COLLECTIONS = frozenset(COLLECTIONS)
 FILTER_ONLY_FIELDS = {
     "auditLogs": frozenset({"eventType"}),
     "gatePasses": frozenset({"entryPurpose", "entryRecordedAt", "unloadingCompletedAt", "exitRecordedAt", "validUntil"}),
+    "materials": frozenset({"assetId"}),
     "employeeLeaves": frozenset({"employeeId", "end"}),
     "incidents": frozenset({"entryOutcome", "workPermitStatus", "entryRecordedAt", "exitRecordedAt",
                             "permitExpiresAt", "personName"}),
@@ -69,6 +70,8 @@ STATUS_FIELDS["shiftHandovers"] = "supervisorStatus"
 # Each edge is usable in both directions.
 RELATIONSHIPS = (
     ("serviceTickets", "assetId", "assets", "id"),
+    ("materials", "assetId", "assets", "id"),
+    ("materials", "vendor", "contractorCompanies", "name"),
     ("inventory", "materialId", "materials", "id"),
     ("workerAttendance", "workerId", "contractors", "id"),
     ("materials", "facilityPassId", "gatePasses", "id"),

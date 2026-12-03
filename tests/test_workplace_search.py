@@ -390,6 +390,39 @@ class WorkplaceSearchTest(unittest.TestCase):
         management = self.search.search(query, DEMO_ROLES["management"][1])
         self.assertEqual((management["total"], management["results"]), (2, []))
 
+    def test_graph_search_uses_up_to_five_authorized_hops(self):
+        initialize_demo_schema(self.search, lambda: demo_records(self.now.date()))
+        admin = DEMO_ROLES["super-admin"][1]
+        question = "Which vendors delivered parts for assets with open service tickets?"
+        result = self.search.search(question, admin)
+        self.assertEqual((result["intent"], result["total"]), ("graph", 2))
+        self.assertIn("Quartz Office Systems", result["message"])
+        self.assertEqual({row["id"] for row in result["results"]}, {"MAT-OPS-001", "MAT-OPS-002"})
+        self.assertEqual([row["id"] for row in result["related_records"]], ["ST-MODULE-002"])
+        explicit = self.search.search("Materials linked to ST-MODULE-002 via assets", admin,
+                                      collections=["materials"], limit=1)
+        self.assertEqual((explicit["intent"], explicit["total"], len(explicit["results"])), ("graph", 2, 1))
+        four_hops = self.search.search("Contractors linked to ST-MODULE-002 via assets, materials, contractor companies", admin)
+        self.assertEqual([row["id"] for row in four_hops["results"]], ["CTR-MODULE-002"])
+        five_hop_query = "Worker attendance linked to ST-MODULE-002 via assets, materials, contractor companies, contractors"
+        five_hops = self.search.search(five_hop_query, admin)
+        self.assertEqual([row["id"] for row in five_hops["results"]], ["ATT-OPS-WORKER-001"])
+        self.assertEqual([row["id"] for row in five_hops["related_records"]], ["ST-MODULE-002"])
+        with self.assertRaisesRegex(ValueError, "up to four"):
+            self.search.search(f"{five_hop_query}, permits", admin)
+        for role in ("technician", "store-officer", "management"):
+            self.assertEqual(self.search.search(question, DEMO_ROLES[role][1])["results"], [])
+
+        def hide_intermediate(state):
+            asset = next(row for row in state["collections"]["assets"] if row["id"] == "AST-MODULE-002")
+            asset["workplaceId"] = "other-demo"
+
+        self.update_state(hide_intermediate)
+        hidden = self.search.search(question, admin)
+        self.assertEqual(hidden["total"], 0)
+        self.assertFalse(hidden.get("related_records"))
+        self.assertEqual(self.search.search(five_hop_query, admin)["results"], [])
+
     def test_automation_audit_samples_are_searchable_and_tenant_scoped(self):
         initialize_demo_schema(self.search, lambda: demo_records(self.now.date()))
         initialize_demo_schema(self.search, lambda: self.fail("Existing seed should be reused"))
@@ -865,6 +898,21 @@ class WorkplaceSearchTest(unittest.TestCase):
         self.assertEqual(guard["intent"], "insufficient_evidence")
         self.now = self.now.replace(day=28)
         self.assertEqual(self.result(query)["intent"], "insufficient_evidence")
+
+    def test_linked_ticket_answer_explains_issue_with_source_details(self):
+        initialize_demo_schema(self.search, lambda: demo_records(self.now.date()))
+        handler = self.handler()
+        handler.post_input("Service tickets linked to AST-OPS-001", {"role": "super-admin"})
+        status, receipt = handler.send_json.call_args.args
+        self.assertEqual(status, 201)
+        handler.get_output(receipt["output"].split("?", 1)[1])
+        result = handler.send_json.call_args.args[1]
+        self.assertIn("Ticket ST-OPS-001 is recorded as closed.", result["summary"])
+        self.assertIn("failed to install current antivirus definitions", result["summary"])
+        points = result["answerPoints"]
+        self.assertIn("Location", {point["label"] for point in points})
+        self.assertTrue(all(point["id"] == "serviceTickets:ST-OPS-001" and
+                            point["quote"] in point["passage"] for point in points))
 
     def test_pending_it_tickets_show_scoped_bullets_and_pinned_sources(self):
         from rag.site_sample import site_sample

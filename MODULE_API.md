@@ -2,6 +2,8 @@
 
 This module indexes workplace records in PostgreSQL with pgvector. It resolves exact identifiers and structured counts directly, and combines keyword matching with vector similarity for free-text searches. Role policy scopes records before retrieval. Optional local Ollama answers verify citations against authorized excerpts.
 
+Graph retrieval supports up to five recorded relationships, with up to four intermediate collections listed in order after `via`. Try `Worker attendance linked to ST-MODULE-002 via assets, materials, contractor companies, contractors` for five hops. The two-hop vendor query `Which vendors delivered parts for assets with open service tickets?` starts from unresolved tickets and selects received inward deliveries. Every step uses authorized records, and hybrid ranking orders eligible graph matches within the requested result limit. Live integrations need to include `assetId` in their verified projections for tickets and material deliveries to enable the asset links.
+
 When an agentic search needs a second pass, Ollama can rewrite the question into workplace search terms. Set `SEARCH_ENABLE_HYDE=true` to also have that same planner call generate a hypothetical passage. The retry uses the rewrite for keyword matching and embeds the hypothetical passage for vector matching. The original question is answered using authorized records, and exact lookups and structured queries continue to use their direct routes.
 
 ## Run locally

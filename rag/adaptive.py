@@ -17,6 +17,8 @@ def choose_route(query, result):
     intent = result["intent"]
     if intent == "chat":
         return "chat"
+    if intent == "graph":
+        return "graph"
     if intent in LOOKUPS:
         return "lookup"
     if intent in STRUCTURED or (intent == "insufficient_evidence" and result.get("explanation")):

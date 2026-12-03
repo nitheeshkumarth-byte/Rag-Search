@@ -19,6 +19,7 @@ ALIASES = sorted(
     ((normalize(alias), key) for key, spec in COLLECTIONS.items() for alias in (spec.label, *spec.aliases)),
     key=lambda pair: -len(pair[0]),
 )
+MAX_GRAPH_HOPS = 5
 
 STATUS_PHRASES = {
     "pending collection": "pending collection", "awaiting approval": "pending", "pending": "pending", "checked in": "checked in",
@@ -118,10 +119,15 @@ class Plan:
     grouped: bool = False
     count_mode: str | None = None
     leave_threshold: int | None = None
+    graph_via: tuple[str, ...] = ()
+    graph_subject: str | None = None
 
 
 def plan_query(query, today):
     text = normalize(query)
+    if re.fullmatch(r"(?:which|what) (?:vendors|suppliers) (?:delivered|supplied) (?:parts|materials) "
+                    r"for assets with (?:open|unresolved) (?:service )?tickets", text):
+        return Plan("graph", "materials", graph_via=("assets",), graph_subject="delivery_vendors")
     if leave := LEAVE_THRESHOLD.fullmatch(text):
         threshold = leave["threshold"]
         return Plan("count" if leave["count"] else "leave_threshold", "employeeLeaves",
@@ -168,6 +174,18 @@ def plan_query(query, today):
     if relationship:
         target = f" {text[:relationship.start()].strip()} "
         related_collection = next((key for alias, key in ALIASES if f" {alias} " in target), None)
+        if related_collection and (via := re.search(r"\b(?:via|through)\s+(.+)$", query.strip(), re.IGNORECASE)):
+            if re.search(r"\b\w+[-/]\w*\d\w*\b", query[:via.start()]):
+                parts = re.split(r"\s*(?:,|→|->)\s*(?:(?:then|and)\s+)?|\s+(?:then|and)\s+",
+                                 via[1], flags=re.IGNORECASE)
+                names = [name.removeprefix("the ") for name in map(normalize, parts) if name]
+                aliases = dict(ALIASES)
+                if not 1 <= len(names) < MAX_GRAPH_HOPS or any(name not in aliases for name in names):
+                    raise ValueError("Use up to four known intermediate collections after ‘via’.")
+                path = tuple(aliases[name] for name in names)
+                if len(set((*path, related_collection))) != len(path) + 1:
+                    raise ValueError("Use a different collection at each step after the starting record.")
+                return Plan("graph", related_collection, graph_via=path)
         if related_collection or re.search(r"\b\w+[-/]\w*\d\w*\b", query):
             return Plan("relationship", related_collection)
     navigation = r"^(?:open|go to|navigate to|create|register|new|where (?:can|do) i (?:find|see|open|view))\b"

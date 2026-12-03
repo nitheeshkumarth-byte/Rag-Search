@@ -4,6 +4,8 @@ Workplace Global Search is a Python backend with two HTTP endpoints for exact id
 
 The module runs on FastAPI. See the [module integration guide](MODULE_API.md) for request examples and configuration. The local service exposes interactive API docs at [`/docs`](http://127.0.0.1:8775/docs), ReDoc at [`/redoc`](http://127.0.0.1:8775/redoc), and the schema at [`/openapi.json`](http://127.0.0.1:8775/openapi.json).
 
+The [project guide and demo runbook](docs/WORKPLACE_SEARCH_GUIDE.md) covers retrieval, demo questions, database inspection, and evaluation results.
+
 ## Install the package
 
 The Python package is `workplace-rag-search` and its CLI is `workplace-search`. Install it from this checkout or from a built wheel.

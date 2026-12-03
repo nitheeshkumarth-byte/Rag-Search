@@ -27,6 +27,12 @@ const sourceCount = document.querySelector('#source-count');
 const pinnedPanel = document.querySelector('#pinned-panel');
 const pinnedSources = document.querySelector('#pinned-sources');
 const matchingPanel = document.querySelector('#matching-panel');
+const matchingTitle = document.querySelector('#matching-title');
+const resultContext = document.querySelector('#result-context');
+const resultQuery = document.querySelector('#result-query');
+const recordSidebar = document.querySelector('#record-sidebar');
+const graphDeliveries = document.querySelector('#graph-deliveries');
+const graphDeliveryList = document.querySelector('#graph-delivery-list');
 const results = document.querySelector('#results');
 const suggestions = document.querySelector('#suggestions');
 const trace = document.querySelector('#trace');
@@ -185,6 +191,10 @@ function clearResults() {
   sourceCount.hidden = true;
   pinnedPanel.hidden = true;
   matchingPanel.hidden = true;
+  for (const panel of [resultContext, resultQuery, recordSidebar, graphDeliveries]) {
+    if (panel) panel.hidden = true;
+  }
+  graphDeliveryList?.replaceChildren();
   pinnedSources.replaceChildren();
   results.replaceChildren();
 }
@@ -226,9 +236,9 @@ async function loadOverview(path, output) {
   if (!controller.signal.aborted) showResults(output, overview);
 }
 
-function renderRecord(record, evidence = []) {
+function renderRecord(record, evidence = [], { fullDescription = false } = {}) {
   const row = document.createElement('li');
-  row.id = `result-${record.collection}:${record.id}`;
+  row.id = `${fullDescription ? 'description' : 'result'}-${record.collection}:${record.id}`;
   const title = document.createElement('h4');
   if (record.url) {
     const link = document.createElement('a');
@@ -246,7 +256,16 @@ function renderRecord(record, evidence = []) {
   const registration = record.registrationPoint ? `Registration: ${record.registrationPoint}` : '';
   metadata.textContent = [record.id, collectionName, record.status, record.route, assigned, registration].filter(Boolean).join(' · ');
   row.append(title, metadata);
-  const full = evidence[0]?.passage || record.description;
+  if (fullDescription) {
+    if (record.description) {
+      const description = document.createElement('p');
+      description.className = 'full-record-description';
+      description.textContent = record.description;
+      row.append(description);
+    }
+    return row;
+  }
+  const full = record.description || evidence[0]?.passage;
   if (full) {
     const preview = document.createElement('p');
     preview.className = 'record-preview';
@@ -270,6 +289,24 @@ function showResults(output, overview) {
   const generated = overview ?? output;
   const records = [...new Map([...initialRecords, ...(overview?.matchingRecords ?? [])]
     .map(record => [`${record.collection}:${record.id}`, record])).values()];
+  const related = output.related_records ?? [];
+  const splitGraph = graphDeliveries && intent === 'graph' && records.length > 0 && related.length > 0;
+  if (resultContext) {
+    const total = output.total ?? records.length;
+    const count = related.length;
+    resultContext.hidden = total === 0 && output.total == null;
+    resultContext.textContent = `Found ${total} matching ${total === 1 ? 'record' : 'records'}.`
+      + (count ? ` Showing ${count} related ${related.every(record => record.collection === 'serviceTickets')
+        ? count === 1 ? 'ticket' : 'tickets' : count === 1 ? 'record' : 'records'}.` : '');
+    resultQuery.textContent = output.query ? `Query — ${output.query}` : '';
+    resultQuery.hidden = !output.query;
+    graphDeliveries.hidden = !splitGraph;
+    graphDeliveryList.replaceChildren();
+    if (splitGraph) {
+      document.querySelector('#graph-deliveries-title').textContent = records.every(record => record.collection === 'materials')
+        ? 'Matching deliveries' : 'Matching records';
+    }
+  }
   answerPoints.replaceChildren();
   pinnedSources.replaceChildren();
   results.replaceChildren();
@@ -298,7 +335,7 @@ function showResults(output, overview) {
     if (!evidenceById.has(item.id)) evidenceById.set(item.id, []);
     evidenceById.get(item.id).push(item);
     const point = item.quote.replace(/^(?:Description|Fault description|Reason|Message):\s*/i, '').replace(/\s+/g, ' ').trim();
-    if (!point || (!item.label && summary.includes(point))) continue;
+    if (!point || summary.includes(point)) continue;
     const row = document.createElement('li');
     if (item.label) {
       const label = document.createElement('strong');
@@ -320,14 +357,22 @@ function showResults(output, overview) {
   }
   for (const record of records) {
     const cited = evidenceById.get(`${record.collection}:${record.id}`);
-    if (cited) pinnedSources.append(renderRecord(record, cited));
+    if (splitGraph) graphDeliveryList.append(renderRecord(record, cited, { fullDescription: true }));
+    else if (cited) pinnedSources.append(renderRecord(record, cited));
     else results.append(renderRecord(record));
+  }
+  if (splitGraph) {
+    matchingTitle.textContent = related.every(record => record.collection === 'serviceTickets') ? 'Related tickets' : 'Related records';
+    for (const record of related) results.append(renderRecord(record));
+  } else {
+    matchingTitle.textContent = 'Matching records';
   }
   const count = pinnedSources.childElementCount;
   sourceCount.textContent = `${count} ${count === 1 ? 'source' : 'sources'}`;
   sourceCount.hidden = count === 0;
   pinnedPanel.hidden = count === 0;
   matchingPanel.hidden = results.childElementCount === 0;
+  if (recordSidebar) recordSidebar.hidden = pinnedPanel.hidden && matchingPanel.hidden;
 }
 
 function showSampleCreation({ requestId, sampleCreation: offer }) {

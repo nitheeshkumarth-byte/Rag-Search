@@ -42,7 +42,7 @@ from rag.workplace_schema import initialize_demo_schema
 OUTPUT_TTL = 300
 OUTPUT_LIMIT = 128
 QUESTION = re.compile(r"^(?:who|what|when|where|why|which|how|explain|recommend|suggest)\b", re.IGNORECASE)
-LOCAL_ANSWER_INTENTS = frozenset({"access_limited", "directory", "conduct_warning", "insufficient_evidence", "lounge_presence", "leave_threshold"})
+LOCAL_ANSWER_INTENTS = frozenset({"access_limited", "directory", "conduct_warning", "insufficient_evidence", "lounge_presence", "leave_threshold", "graph"})
 STATIC = Path(__file__).with_name("rag") / "static"
 ASSETS = {"/": ("index.html", "text/html"), "/search": ("search.html", "text/html"),
           "/search.css": ("search.css", "text/css"),
@@ -74,6 +74,13 @@ def summarize_results(result):
         if total == 1 and rows and rows[0]["collection"] == "incidents":
             noun = "security incident"
         summary = f"The search found {total} matching {noun}."
+    elif len(rows) == 1 and total in (None, 1) and rows[0]["collection"] == "serviceTickets" and intent in {
+        "identifier", "relationship", "graph", "filtered_search", "hybrid",
+    }:
+        ticket = rows[0]
+        status = redact(ticket.get("status") or "")
+        summary = (f"Ticket {redact(ticket['id'])} is recorded as {status}." if status
+                   else f"The linked ticket is {redact(ticket['id'])}, {redact(ticket['title'])}.")
     else:
         count = len(rows) if total is None else total
         noun = "suggestion" if intent == "suggestions" else "result"
@@ -133,7 +140,7 @@ def explain_results(result):
     return explanation
 
 
-def ticket_answer_points(records):
+def ticket_answer_points(records, *, include_details=False):
     points = []
     passages = prepare_excerpts(records[:3])
     for record in records[:3]:
@@ -145,6 +152,11 @@ def ticket_answer_points(records):
             status = redact(record["status"]).replace("-", " ")
             label = f"{title} ({status})" if status else title
             points.append({"id": source, "label": label, "quote": quote, "passage": passage})
+        if include_details and len(records) == 1:
+            for line in passage.splitlines():
+                label, separator, value = line.partition(": ")
+                if separator and value.strip() and label in {"Location", "Priority", "Asset name", "Category", "Vendor"}:
+                    points.append({"id": source, "label": label, "quote": value, "passage": passage})
     return points
 
 
@@ -571,6 +583,9 @@ class SearchRequest:
                     result["explanation"] = explanation
                 if result.get("subject") == "pending_it_tickets" and result["intent"] != "count":
                     result["answerPoints"] = ticket_answer_points(result["results"])
+                elif (result["intent"] in {"identifier", "relationship", "graph", "filtered_search", "hybrid"}
+                      and result["results"] and all(row["collection"] == "serviceTickets" for row in result["results"])):
+                    result["answerPoints"] = ticket_answer_points(result["results"], include_details=True)
                 if deferred and wants_answer != "agentic-stream" and self.server.ollama_enabled and not scope.aggregate_only:
                     eligible = result["intent"] in {"hybrid", "filtered_search", "relationship", "summary", "help"}
                     requested = eligible and not result.get("answerPoints") and QUESTION.match(query)
